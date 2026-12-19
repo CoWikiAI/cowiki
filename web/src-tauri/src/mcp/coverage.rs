@@ -34,21 +34,35 @@ pub(super) fn parse(arguments: &Value) -> Result<Vec<&str>, String> {
     Ok(terms)
 }
 
-pub(super) fn response(bundle: HybridSearchResult, terms: &[&str]) -> Result<Value, String> {
+pub(super) fn response(
+    bundle: HybridSearchResult,
+    terms: &[&str],
+    metadata_only: &[usize],
+) -> Result<Value, String> {
     let mut result = serde_json::to_value(&bundle).map_err(|e| e.to_string())?;
     if !terms.is_empty() {
-        result["evidenceCoverage"] =
-            check(terms, bundle.evidence.iter().map(|hit| hit.text.as_str()));
+        result["evidenceCoverage"] = check(
+            terms,
+            bundle.evidence.iter().map(|hit| hit.text.as_str()),
+            metadata_only,
+        );
     }
     Ok(result)
 }
 
-fn check<'a>(terms: &[&str], passages: impl Iterator<Item = &'a str>) -> Value {
+fn check<'a>(
+    terms: &[&str],
+    passages: impl Iterator<Item = &'a str>,
+    metadata_only: &[usize],
+) -> Value {
     let needles: Vec<_> = terms.iter().map(|term| term.to_ascii_lowercase()).collect();
     let mut matches = vec![Vec::new(); terms.len()];
     let mut joint = Vec::new();
     let mut any_evidence = false;
     for (index, passage) in passages.enumerate() {
+        if metadata_only.binary_search(&index).is_ok() {
+            continue;
+        }
         any_evidence = true;
         let text = passage.to_ascii_lowercase();
         let mut all = true;
@@ -84,7 +98,8 @@ fn check<'a>(terms: &[&str], passages: impl Iterator<Item = &'a str>) -> Value {
         "status": status,
         "terms": by_term,
         "missingTerms": missing,
-        "jointEvidenceIndices": joint
+        "jointEvidenceIndices": joint,
+        "metadataOnlyEvidenceIndices": metadata_only
     })
 }
 
@@ -152,7 +167,7 @@ mod tests {
     #[test]
     fn check_tracks_terms_in_returned_order_and_keeps_passages_separate() {
         let terms = ["会议室", "饮料"];
-        let check_room = |texts: &[&str]| check(&terms, texts.iter().copied());
+        let check_room = |texts: &[&str]| check(&terms, texts.iter().copied(), &[]);
         let empty = check_room(&[]);
         assert_eq!(empty["status"], "no_evidence");
         assert_eq!(empty["missingTerms"], json!(terms));
@@ -180,6 +195,7 @@ mod tests {
                 "调用api，7天内 v1.5 a+b",
             ]
             .into_iter(),
+            &[],
         );
         assert_eq!(result["jointEvidenceIndices"], json!([1]));
         for term in result["terms"].as_array().unwrap() {

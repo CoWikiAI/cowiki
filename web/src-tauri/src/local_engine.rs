@@ -1444,6 +1444,18 @@ impl LocalEngine {
         query: &str,
         options: &HybridSearchOptions,
     ) -> Result<HybridSearchResult, String> {
+        self.hybrid_search_with_origins(space_slug, query, options, false)
+            .map(|(hits, _)| hits)
+    }
+
+    /// Optionally identify synthetic passages without changing the ranked hits.
+    pub(crate) fn hybrid_search_with_origins(
+        &self,
+        space_slug: &str,
+        query: &str,
+        options: &HybridSearchOptions,
+        check_origins: bool,
+    ) -> Result<(HybridSearchResult, Vec<usize>), String> {
         let space = self.find_space(space_slug)?;
         let mut db = self
             .db
@@ -1451,7 +1463,41 @@ impl LocalEngine {
             .map_err(|_| "local database lock poisoned".to_string())?;
         self.refresh_search_index(&mut db, &space)?;
         self.prepare_backlinks(&mut db, &space.id)?;
-        knowledge_index::hybrid_search(&db, &space.id, &space.local_path, query, options)
+        let search = |db: &Connection| {
+            knowledge_index::hybrid_search(db, &space.id, &space.local_path, query, options)
+        };
+        if !check_origins {
+            return Ok((search(&db)?, Vec::new()));
+        }
+
+        // Inspect only returned passages, in the same read snapshot as search.
+        // A page with no Markdown body is indexed using its description or
+        // title. Such synthetic units always start on line 1.
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        let bundle = search(&tx)?;
+        let mut source = tx
+            .prepare(
+                "SELECT CASE WHEN u.line_start = 1 THEN p.body END
+                 FROM knowledge_units u JOIN indexed_pages p
+                   ON p.space_id = u.space_id AND p.path = u.page_path
+                 WHERE u.space_id = ?1 AND u.unit_id = ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut metadata_only = Vec::new();
+        for (index, hit) in bundle.evidence.iter().enumerate() {
+            let empty = source
+                .query_row(params![space.id, hit.unit_id], |row| {
+                    let body = row.get_ref(0)?.as_str_or_null()?;
+                    Ok(body.is_some_and(|md| {
+                        okf::split_frontmatter(md).is_ok_and(|(_, text)| text.trim().is_empty())
+                    }))
+                })
+                .map_err(|e| e.to_string())?;
+            if empty {
+                metadata_only.push(index);
+            }
+        }
+        Ok((bundle, metadata_only))
     }
 
     pub fn validate_okf(

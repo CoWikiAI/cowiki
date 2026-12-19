@@ -85,11 +85,14 @@ send these arguments to `hybrid_search`.
 Search still uses only `query`. The optional `evidenceCoverage` field examines
 `evidence[].text` after filtering, ranking and token budgeting. It does not
 search extra pages, count metadata or change which passages are returned.
+For pages without a Markdown body, the index can return a description or title
+as fallback text. `metadataOnlyEvidenceIndices` lists those zero-based indices.
+Coverage skips them and preserves the original numbering for all other hits.
 Omitting the argument keeps the original response shape.
 
 | `evidenceCoverage.status` | What to do |
 | --- | --- |
-| `no_evidence` | No passage was returned. Check the query, filters or budget. |
+| `no_evidence` | No passage with a Markdown body was returned. Check the query, filters or budget. |
 | `missing_terms` | Check `missingTerms`. Try synonyms or read the source before answering. |
 | `split_across_passages` | All terms appear, but in separate passages. Verify the relationship between them. |
 | `same_passage` | Read the passages in `jointEvidenceIndices` and check the claim in context. |

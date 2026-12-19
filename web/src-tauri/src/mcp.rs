@@ -160,8 +160,10 @@ fn handle_tool_call(
                     .map(str::to_string),
             };
             engine
-                .hybrid_search(space_slug, query, &options)
-                .and_then(|bundle| coverage::response(bundle, &terms))
+                .hybrid_search_with_origins(space_slug, query, &options, !terms.is_empty())
+                .and_then(|(bundle, metadata_only)| {
+                    coverage::response(bundle, &terms, &metadata_only)
+                })
         }
         "get_page" => {
             let path = required_string(&arguments, "path")?;
@@ -606,6 +608,50 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn mcp_coverage_skips_metadata_only_hits_and_keeps_original_indices() {
+        let (temp, engine, slug) = setup();
+        let root = temp.path().join("space");
+        std::fs::write(
+            root.join("stub.md"),
+            "---\ntype: Note\ntitle: Venue\ndescription: Venue serves coffee\n---\n",
+        )
+        .unwrap();
+        let call = || {
+            let response = super::handle_request(
+                &engine,
+                &slug,
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name":"hybrid_search","arguments":{
+                        "query":"Venue","use_vector":false,"max_hops":0,
+                        "evidence_terms":["Venue","coffee"]
+                    }}
+                }),
+            );
+            assert_eq!(response["result"]["isError"], false, "{response}");
+            response["result"]["structuredContent"].clone()
+        };
+        let stub = call();
+        assert_eq!(stub["evidence"][0]["text"], "Venue serves coffee");
+        assert_eq!(stub["evidenceCoverage"]["status"], "no_evidence");
+        assert_eq!(
+            stub["evidenceCoverage"]["metadataOnlyEvidenceIndices"],
+            json!([0])
+        );
+        std::fs::write(
+            root.join("notes.md"),
+            "# Notes\n\nVenue is available for meetings.",
+        )
+        .unwrap();
+        let both = call();
+        let coverage = &both["evidenceCoverage"];
+        assert_eq!(coverage["status"], "missing_terms");
+        assert_eq!(coverage["missingTerms"], json!(["coffee"]));
+        let original = coverage["terms"][0]["evidenceIndices"][0].as_u64().unwrap() as usize;
+        assert_eq!(both["evidence"][original]["pagePath"], "notes.md");
     }
 
     #[test]
