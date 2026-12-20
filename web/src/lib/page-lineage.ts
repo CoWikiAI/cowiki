@@ -55,7 +55,14 @@ function frontmatterSources(document: string): string[] {
   try {
     const header = parseDocument(match[1], { logLevel: 'silent', uniqueKeys: false });
     if (header.errors.length || !isMap(header.contents)) return [];
-    const sources: unknown = header.contents.get('sources', true);
+    // Tolerate unrelated duplicate metadata (e.g. repeated tags), but treat
+    // duplicate top-level `sources` declarations as ambiguous (matching Rust
+    // parse_metadata) rather than silently showing only the first key.
+    const sourcePairs = header.contents.items.filter(
+      (pair) => isScalar(pair.key) && pair.key.value === 'sources',
+    );
+    if (sourcePairs.length !== 1) return [];
+    const sources: unknown = sourcePairs[0].value;
     if (isScalar(sources) && typeof sources.value === 'string' && sources.value.includes(',')) {
       const whole = normalizeSourceRef(sources.value);
       const parts = sources.value.split(',').map(normalizeSourceRef);
