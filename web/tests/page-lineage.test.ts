@@ -77,6 +77,30 @@ test('scalar paths can contain commas and legacy lists still resolve', () => {
     '.cowiki/sources/one.md',
     '.cowiki/sources/two.md',
   ]);
+  assert.deepEqual(pageLineage('---\nsources: "one.md, https://example.org/a"\n---\n').sources, [
+    '.cowiki/sources/one.md',
+  ]);
+  assert.deepEqual(pageLineage('---\nsources: "../escape.md, safe.md"\n---\n').sources, [
+    '.cowiki/sources/safe.md',
+  ]);
+});
+
+test('unrelated duplicate frontmatter keys do not hide valid Sources, while duplicate sources keys are rejected', () => {
+  const unrelatedDuplicate = `---
+tags: [one]
+tags: [two]
+sources:
+- .cowiki/sources/policy.md
+---
+`;
+  assert.deepEqual(pageLineage(unrelatedDuplicate).sources, ['.cowiki/sources/policy.md']);
+
+  const duplicateSources = `---
+sources: first.md
+sources: second.md
+---
+`;
+  assert.deepEqual(pageLineage(duplicateSources).sources, []);
 });
 
 test('only top-level YAML Source paths are resolved, with comments and quotes preserved correctly', () => {
