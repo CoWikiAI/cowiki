@@ -112,13 +112,12 @@ fn comparable_header(yaml: &str) -> bool {
     let Ok(map) = serde_yaml::from_str::<serde_yaml::Mapping>(yaml) else {
         return false;
     };
-    for key in [
-        "scope",
-        "status",
-        "stale_after",
-        "redirect_to",
-        "trust_tier",
-    ] {
+    // The index only retains resolved local redirects. An external or
+    // malformed target still marks a stub, even when the indexed path is null.
+    if map.contains_key("redirect_to") {
+        return false;
+    }
+    for key in ["scope", "status", "stale_after", "trust_tier"] {
         if let Some(value) = map.get(key) {
             let Some(text) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
                 return false;
