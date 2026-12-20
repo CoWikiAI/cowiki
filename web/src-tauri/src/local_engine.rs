@@ -1463,41 +1463,56 @@ impl LocalEngine {
             .map_err(|_| "local database lock poisoned".to_string())?;
         self.refresh_search_index(&mut db, &space)?;
         self.prepare_backlinks(&mut db, &space.id)?;
-        let search = |db: &Connection| {
-            knowledge_index::hybrid_search(db, &space.id, &space.local_path, query, options)
+        // Query embedding can wait on a remote provider. Starting a read
+        // transaction before that call would block other SQLite writers.
+        let bundle =
+            knowledge_index::hybrid_search(&db, &space.id, &space.local_path, query, options)?;
+        let metadata_only = if check_origins {
+            Self::metadata_only_indices(&mut db, &space.id, &bundle)?
+        } else {
+            Vec::new()
         };
-        if !check_origins {
-            return Ok((search(&db)?, Vec::new()));
-        }
+        Ok((bundle, metadata_only))
+    }
 
-        // Inspect only returned passages, in the same read snapshot as search.
-        // A page with no Markdown body is indexed using its description or
-        // title. Such synthetic units always start on line 1.
+    fn metadata_only_indices(
+        db: &mut Connection,
+        space_id: &str,
+        bundle: &HybridSearchResult,
+    ) -> Result<Vec<usize>, String> {
+        // Inspect the returned passages in one short read snapshot. A unit
+        // ID identifies a line range that may have been reindexed since the
+        // search, so require its text to match too. Synthetic description or
+        // title fallbacks for empty pages always start on line 1.
         let tx = db.transaction().map_err(|e| e.to_string())?;
-        let bundle = search(&tx)?;
         let mut source = tx
             .prepare(
                 "SELECT CASE WHEN u.line_start = 1 THEN p.body END
                  FROM knowledge_units u JOIN indexed_pages p
                    ON p.space_id = u.space_id AND p.path = u.page_path
-                 WHERE u.space_id = ?1 AND u.unit_id = ?2",
+                 WHERE u.space_id = ?1 AND u.unit_id = ?2 AND u.body = ?3",
             )
             .map_err(|e| e.to_string())?;
         let mut metadata_only = Vec::new();
         for (index, hit) in bundle.evidence.iter().enumerate() {
             let empty = source
-                .query_row(params![space.id, hit.unit_id], |row| {
+                .query_row(params![space_id, hit.unit_id, hit.text], |row| {
                     let body = row.get_ref(0)?.as_str_or_null()?;
                     Ok(body.is_some_and(|md| {
                         okf::split_frontmatter(md).is_ok_and(|(_, text)| text.trim().is_empty())
                     }))
                 })
-                .map_err(|e| e.to_string())?;
+                .map_err(|err| match err {
+                    rusqlite::Error::QueryReturnedNoRows => {
+                        "Evidence changed during search. Run hybrid_search again.".to_string()
+                    }
+                    other => other.to_string(),
+                })?;
             if empty {
                 metadata_only.push(index);
             }
         }
-        Ok((bundle, metadata_only))
+        Ok(metadata_only)
     }
 
     pub fn validate_okf(
@@ -6847,6 +6862,39 @@ mod tests {
         assert!(meta.generated);
         assert!(merged_body.contains("owner: security"));
         assert!(merged_body.contains("Agent-revised guidance."));
+    }
+
+    #[test]
+    fn evidence_coverage_rejects_reindexed_text_at_the_same_location() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let root = temp.path().join("space");
+        std::fs::create_dir_all(&root).unwrap();
+        let page = root.join("venue.md");
+        let space = engine.add_space("Audit", "audit", &root).unwrap();
+        std::fs::write(&page, "# Venue\n\nCoffee available.").unwrap();
+        let options = super::HybridSearchOptions {
+            use_vector: Some(false),
+            max_hops: Some(0),
+            ..Default::default()
+        };
+        let search = || {
+            engine
+                .hybrid_search(&space.slug, "Venue", &options)
+                .unwrap()
+        };
+        let old = search();
+        std::fs::write(&page, "# Venue\n\nCoffee unavailable.").unwrap();
+        engine.rebuild_search_index(&space.slug).unwrap();
+        let new = search();
+        assert_eq!(old.evidence[0].unit_id, new.evidence[0].unit_id);
+        let mut db = engine.db.lock().unwrap();
+        assert!(LocalEngine::metadata_only_indices(&mut db, &space.id, &old)
+            .unwrap_err()
+            .contains("changed"));
+        assert!(LocalEngine::metadata_only_indices(&mut db, &space.id, &new)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

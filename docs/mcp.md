@@ -88,6 +88,8 @@ search extra pages, count metadata or change which passages are returned.
 For pages without a Markdown body, the index can return a description or title
 as fallback text. `metadataOnlyEvidenceIndices` lists those zero-based indices.
 Coverage skips them and preserves the original numbering for all other hits.
+If a returned unit disappears or its indexed text changes before coverage
+is checked, the tool returns an error. Run the query again for fresh evidence.
 Omitting the argument keeps the original response shape.
 
 | `evidenceCoverage.status` | What to do |
