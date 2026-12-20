@@ -17,7 +17,9 @@ import unicodedata
 from typing import Any, Dict, Iterable, List, Sequence, Set, Tuple
 
 
-TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]|[^\s\w]", re.UNICODE)
+# Preserve ASCII word runs and charge each remaining non-space character.
+# A zero-cost non-ASCII sentence could otherwise be repeated at zero overlap.
+TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|\S")
 
 
 def estimate_tokens(text: str) -> int:
@@ -257,9 +259,10 @@ def score_ramdocs_instance(
     def normalized(items: Sequence[str]) -> Set[str]:
         return {_ramdocs_answer_key(str(item)) for item in items} - {""}
 
-    pred_norms = normalized(predicted_answers) - {"unknown", "none", "na", "n a"}
     gold_norms = normalized(gold_answers)
     wrong_norms = normalized(wrong_answers) - gold_norms
+    abstentions = {"unknown", "none", "na", "n a"} - gold_norms - wrong_norms
+    pred_norms = normalized(predicted_answers) - abstentions
 
     # Lock exact matches first. An explicit wrong answer must never count
     # toward recall just because it is a substring of a longer gold answer.

@@ -49,6 +49,22 @@ class TestBenchHarness(unittest.TestCase):
         with self.assertRaises(ValueError):
             chunk_document_body(words, 4, -1)
 
+    def test_zero_overlap_and_limits_apply_to_other_scripts(self) -> None:
+        text = "One two three.\nかな\nFour five six."
+        chunks = chunk_document_body(text, max_tokens=4, overlap_tokens=0)
+        self.assertEqual(" ".join(chunks), text.replace("\n", " "))
+        for word in ["かな", "한글", "㐀", "Москва"]:
+            self.assertGreater(estimate_tokens(word), 0)
+            chunks = chunk_document_body(word * 100, max_tokens=8, overlap_tokens=0)
+            self.assertGreater(len(chunks), 1)
+            self.assertEqual("".join(chunks), word * 100)
+            self.assertTrue(all(estimate_tokens(c) <= 8 for c in chunks))
+
+    def test_explicit_answers_take_priority_over_abstention_markers(self) -> None:
+        self.assertEqual(score_ramdocs_instance(["N/A"], ["N/A"], [])["strict_em"], 1.0)
+        self.assertEqual(score_ramdocs_instance(["None"], ["York"], ["None"])["misinfo_leaked"], 1.0)
+        self.assertEqual(score_ramdocs_instance(["unknown"], [], [])["strict_em"], 1.0)
+
     def test_ramdocs_non_latin_answers_do_not_collapse_to_empty_or_shared_digits(self) -> None:
         for wrong, gold in [("广州", "北京"), ("上海2025", "南京2025"), ("東京", "大阪"), ("A", "An")]:
             score = score_ramdocs_instance([wrong], [gold], [wrong])

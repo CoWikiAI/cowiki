@@ -13,6 +13,10 @@ local to RAMDocs scoring. Exact known-wrong predictions count as leakage even
 when they are substrings of gold answers. Relaxed scores reserve exact matches
 first and then use maximum one-to-one matching for the remaining candidates.
 
+The chunk budget counts ASCII word runs with the existing length adjustment
+and each remaining non-whitespace character individually. This includes kana
+and Hangul. A zero overlap disables repetition in word and sentence windows.
+
 The checked-in tables and JSON summaries predate this correction. Treat the
 RAMDocs numbers as historical until the original predictions are rescored.
 The ignored per-method JSONL dumps contain the answers required for offline
