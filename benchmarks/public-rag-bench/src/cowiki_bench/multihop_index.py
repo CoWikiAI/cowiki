@@ -144,6 +144,10 @@ def chunk_document_body(
     overlap_tokens: int = 32,
 ) -> List[str]:
     """Sentence-aware chunker guaranteeing every chunk has <= `max_tokens` estimated tokens."""
+    if max_tokens < 1:
+        raise ValueError("max_tokens must be positive")
+    if overlap_tokens < 0:
+        raise ValueError("overlap_tokens must be nonnegative")
     clean = re.sub(r"[ \t]+", " ", body.replace("\r\n", "\n")).strip()
     if not clean:
         return []
@@ -163,10 +167,17 @@ def chunk_document_body(
                 if cur and estimate_tokens(cand) > max_tokens:
                     piece = " ".join(cur)
                     units.append((piece, estimate_tokens(piece)))
-                    # small overlap
-                    cur = cur[-12:] + [w]
-                    while estimate_tokens(" ".join(cur)) > max_tokens and len(cur) > 1:
-                        cur.pop(0)
+                    # Preserve at most the requested overlap and leave room
+                    # for the next word. A zero overlap must never repeat words.
+                    remaining = min(overlap_tokens, max_tokens - estimate_tokens(w))
+                    start = len(cur)
+                    for word in reversed(cur[-12:]):
+                        cost = estimate_tokens(word)
+                        if cost > remaining or remaining <= 0:
+                            break
+                        remaining -= cost
+                        start -= 1
+                    cur = cur[start:] + [w]
                 else:
                     cur.append(w)
             if cur:
@@ -189,13 +200,12 @@ def chunk_document_body(
             j += 1
 
         chunk_text = " ".join(x[0] for x in buf).strip()
-        # Safety trim in case joining spaces slightly nudges token count
-        if estimate_tokens(chunk_text) > max_tokens and len(buf) > 1:
-            buf.pop()
-            j -= 1
-            chunk_text = " ".join(x[0] for x in buf).strip()
-
-        if chunk_text:
+        # A single whitespace-free word can exceed the limit on its own.
+        # The estimator counts at most one token per character. Slice the
+        # word directly so no artificial spaces appear inside it.
+        if estimate_tokens(chunk_text) > max_tokens:
+            chunks.extend(chunk_text[i:i + max_tokens] for i in range(0, len(chunk_text), max_tokens))
+        elif chunk_text:
             chunks.append(chunk_text)
 
         if j >= n:
