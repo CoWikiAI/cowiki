@@ -180,7 +180,6 @@ fn handle_tool_call(
                     .or_else(|| arguments.get("asOfDate"))
                     .and_then(Value::as_str)
                     .map(str::to_string),
-                ..Default::default()
             };
             engine
                 .hybrid_search(space_slug, query, &options)
