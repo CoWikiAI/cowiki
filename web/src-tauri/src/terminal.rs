@@ -31,6 +31,7 @@ const MAX_COLS: u16 = 500;
 const MIN_ROWS: u16 = 5;
 const MAX_ROWS: u16 = 200;
 const MAX_TASK_PROMPT_BYTES: usize = 8 * 1024;
+const MAX_CAPTURED_COMMAND_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
@@ -1151,16 +1152,75 @@ fn prepare_probe_command(command: &mut Command) {
         .stderr(Stdio::piped());
 }
 
+fn spawn_pipe_drain<R: Read + Send + 'static>(
+    reader: Option<R>,
+    max_bytes: usize,
+) -> Option<std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>> {
+    let mut reader = reader?;
+    Some(std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let mut truncated = false;
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => return Ok((output, truncated)),
+                Ok(count) => {
+                    let remaining = max_bytes.saturating_sub(output.len());
+                    if remaining > 0 {
+                        output.extend_from_slice(&chunk[..count.min(remaining)]);
+                    }
+                    if count > remaining {
+                        truncated = true;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }))
+}
+
+fn finish_pipe_drain(
+    handle: Option<std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>>,
+) -> Result<Vec<u8>, String> {
+    match handle {
+        None => Ok(Vec::new()),
+        Some(handle) => {
+            let (output, truncated) = handle
+                .join()
+                .map_err(|_| "Command output reader thread panicked".to_string())?
+                .map_err(|error| error.to_string())?;
+            if truncated {
+                return Err(format!(
+                    "Command output exceeded {} byte limit",
+                    MAX_CAPTURED_COMMAND_OUTPUT_BYTES
+                ));
+            }
+            Ok(output)
+        }
+    }
+}
+
 pub(crate) fn run_command_with_timeout(
     mut command: Command,
     timeout: Duration,
     timeout_error: String,
 ) -> Result<Output, String> {
     let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let stdout_handle = spawn_pipe_drain(child.stdout.take(), MAX_CAPTURED_COMMAND_OUTPUT_BYTES);
+    let stderr_handle = spawn_pipe_drain(child.stderr.take(), MAX_CAPTURED_COMMAND_OUTPUT_BYTES);
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait().map_err(|error| error.to_string())? {
-            Some(_) => return child.wait_with_output().map_err(|error| error.to_string()),
+            Some(status) => {
+                let stdout = finish_pipe_drain(stdout_handle)?;
+                let stderr = finish_pipe_drain(stderr_handle)?;
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
             None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             None => {
                 let _ = child.kill();
@@ -1523,9 +1583,10 @@ fn add_shell_command_args(command: &mut CommandBuilder, shell: &Path, agent_comm
 mod tests {
     use super::{
         build_agent_command, ensure_antigravity_mcp_config, normalized_pty_size,
-        resolve_terminal_cwd, validate_initial_command, validate_session_id, validate_task_prompt,
-        validate_terminal_agent, AgentArgument, AgentKind, TerminalIdentity, TerminalIntent,
-        TerminalMode, TerminalState, MAX_TASK_PROMPT_BYTES,
+        resolve_terminal_cwd, run_command_with_timeout, validate_initial_command,
+        validate_session_id, validate_task_prompt, validate_terminal_agent, AgentArgument,
+        AgentKind, TerminalIdentity, TerminalIntent, TerminalMode, TerminalState,
+        MAX_TASK_PROMPT_BYTES,
     };
     #[cfg(unix)]
     use super::{
@@ -1533,11 +1594,14 @@ mod tests {
         AgentReadinessStatus, TerminalPhase, TerminalSession,
     };
     use crate::local_engine::LocalEngine;
+    use std::io::Write;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     #[cfg(unix)]
     use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn clamps_terminal_dimensions() {
@@ -2109,5 +2173,75 @@ mod tests {
             change.worktree_path.to_str().unwrap(),
         )
         .is_err());
+    }
+
+    #[test]
+    fn run_command_with_timeout_drains_large_piped_stdout_without_blocking() {
+        const CHILD_ENV: &str = "COWIKI_TEST_LARGE_STDOUT";
+        const LINE_COUNT: usize = 6_000;
+        if std::env::var_os(CHILD_ENV).is_some() {
+            let mut stdout = std::io::stdout().lock();
+            for index in 0..LINE_COUNT {
+                writeln!(stdout, "cowiki-member-{index:05}").unwrap();
+            }
+            stdout.flush().unwrap();
+            return;
+        }
+
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "terminal::tests::run_command_with_timeout_drains_large_piped_stdout_without_blocking",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let output =
+            run_command_with_timeout(command, Duration::from_secs(10), "timed out".to_string())
+                .expect("large stdout should drain concurrently without timing out");
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        let member_lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("cowiki-member-"))
+            .collect();
+        assert_eq!(member_lines.len(), LINE_COUNT);
+        assert_eq!(member_lines.first().copied(), Some("cowiki-member-00000"));
+        assert_eq!(member_lines.last().copied(), Some("cowiki-member-05999"));
+    }
+
+    #[test]
+    fn run_command_with_timeout_kills_hanging_child() {
+        const CHILD_ENV: &str = "COWIKI_TEST_HANG_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            std::thread::sleep(Duration::from_secs(10));
+            return;
+        }
+
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "terminal::tests::run_command_with_timeout_kills_hanging_child",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let started = Instant::now();
+        let error =
+            run_command_with_timeout(command, Duration::from_millis(200), "timed out".to_string())
+                .unwrap_err();
+        assert_eq!(error, "timed out");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "hanging child should be killed promptly"
+        );
     }
 }

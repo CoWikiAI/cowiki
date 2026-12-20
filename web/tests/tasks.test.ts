@@ -22,10 +22,49 @@ test('only explicit assignment fields count, not mentions, code or labels', () =
   assert.equal(task?.assignedBy, 'pat');
   assert.equal(task?.text, 'Ask @lee');
   assert.equal(task?.due, '2026-11-24');
-  for (const text of ['Ping @bob', 'Try `[assignee:: @bob]`', 'See [assignee:: @bob](a.md)', 'Bad [assignee:: @bad name]']) {
+  for (const text of [
+    'Ping @bob',
+    'Try `[assignee:: @bob]`',
+    'Try `` `[assignee:: @bob]` ``',
+    'See [assignee:: @bob](a.md)',
+    'Read [example [assignee:: @demo] here](guide.md)',
+    'Read [example [assignee:: @demo] here][guide-ref]',
+    'See [[Page [assignee:: @demo]]]',
+    'Bad [assignee:: @bad name]',
+  ]) {
     const plain = parseTaskLine('- [ ] ' + text);
     assert.equal(plain?.assignee, null);
+    assert.equal(plain?.assignedBy, null);
     assert.equal(plain?.text, text);
+  }
+});
+
+test('assigning and clearing preserves Markdown link labels, reference links, wikilinks and code spans', () => {
+  const cases = [
+    '- [ ] Read [example [assignee:: @demo] here](guide.md)',
+    '- [ ] Read [example [assignee:: @demo] here][guide]',
+    '- [ ] Check [[Spec [assignee:: @demo]]]',
+    '- [ ] Keep `[assignee:: @demo]` literal',
+  ];
+  for (const line of cases) {
+    const [initial] = extractTasks('Plan.md', line);
+    assert.equal(initial.assignee, null);
+    assert.equal(initial.assignedBy, null);
+    assert.equal(tasks.applyTaskAssignment(line, initial, null, null), line);
+
+    const assigned = tasks.applyTaskAssignment(line, initial, 'alice', 'bob');
+    const [afterAssign] = extractTasks('Plan.md', assigned);
+    assert.equal(afterAssign.assignee, 'alice');
+    assert.equal(afterAssign.assignedBy, 'bob');
+    assert.equal(afterAssign.text, initial.text);
+    assert.ok(assigned.startsWith(`${line} [assignee:: @alice] [assigned-by:: @bob]`));
+
+    const cleared = tasks.applyTaskAssignment(assigned, afterAssign, null, null);
+    const [afterClear] = extractTasks('Plan.md', cleared);
+    assert.equal(afterClear.assignee, null);
+    assert.equal(afterClear.assignedBy, null);
+    assert.equal(afterClear.text, initial.text);
+    assert.ok(cleared.startsWith(`${line} <!-- cowiki-task:`));
   }
 });
 

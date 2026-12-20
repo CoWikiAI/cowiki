@@ -79,11 +79,129 @@ export function filterTasks(items: TaskItem[], scope: TaskScope, me: string | nu
   }
 }
 
-// Only standalone fields, never mentions or Markdown link labels. Skip inline
-// code examples when both reading and replacing the fields.
-const ASSIGNMENT = /(\x60+).*?\1|(^|[ \t])\[(assignee|assigned-by)::[ \t]*@([a-z0-9][a-z0-9_-]{0,38})\](?=[ \t]|$)/gi;
+// Only standalone fields, never mentions, inline code spans, wikilinks, HTML
+// comments, or Markdown links (including nested brackets in link labels).
+const ASSIGNMENT_FIELD = /^\[(assignee|assigned-by)::[ \t]*@([a-z0-9][a-z0-9_-]{0,38})\](?=[ \t]|$)/i;
 const TASK_ID = /<!-- cowiki-task:([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}) -->/i;
 const ISSUE = /(\x60+).*?\1|\[([^[\]\r\n]+)\]\((https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+\/issues\/[1-9]\d*)\)/gi;
+
+function matchCodeSpan(source: string, start: number): number {
+  if (source[start] !== '`') return -1;
+  let ticks = 0;
+  while (source[start + ticks] === '`') ticks += 1;
+  let index = start + ticks;
+  while (index < source.length) {
+    if (source[index] === '`') {
+      let run = 0;
+      while (source[index + run] === '`') run += 1;
+      if (run === ticks) return index + run;
+      index += run;
+    } else {
+      index += 1;
+    }
+  }
+  return -1;
+}
+
+function matchWikilink(source: string, start: number): number {
+  if (source[start] !== '[' || source[start + 1] !== '[') return -1;
+  let depth = 0;
+  for (let index = start + 2; index < source.length; index += 1) {
+    const ch = source[index];
+    if (ch === '\\' && index + 1 < source.length) {
+      index += 1;
+      continue;
+    }
+    if (ch === '[') {
+      depth += 1;
+    } else if (ch === ']') {
+      if (depth > 0) depth -= 1;
+      else if (source[index + 1] === ']') return index + 2;
+    }
+  }
+  return -1;
+}
+
+function matchLinkDestination(source: string, start: number): number {
+  if (source[start] !== '(') return -1;
+  let index = start + 1;
+  while (index < source.length && (source[index] === ' ' || source[index] === '\t')) index += 1;
+  if (source[index] === '<') {
+    index += 1;
+    while (index < source.length && source[index] !== '>') {
+      if (source[index] === '\\' && index + 1 < source.length) index += 2;
+      else if (source[index] === '<') return -1;
+      else index += 1;
+    }
+    if (source[index] !== '>') return -1;
+    index += 1;
+  }
+  let depth = 1;
+  let quote: '"' | "'" | null = null;
+  for (; index < source.length; index += 1) {
+    const ch = source[index];
+    if (ch === '\\' && index + 1 < source.length) {
+      index += 1;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && (source[index - 1] === ' ' || source[index - 1] === '\t')) {
+      quote = ch;
+    } else if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return -1;
+}
+
+function matchReferenceLabel(source: string, start: number): number {
+  if (source[start] !== '[') return -1;
+  for (let index = start + 1; index < source.length; index += 1) {
+    const ch = source[index];
+    if (ch === '\\' && index + 1 < source.length) {
+      index += 1;
+      continue;
+    }
+    if (ch === '[') return -1;
+    if (ch === ']') return index + 1;
+  }
+  return -1;
+}
+
+function matchMarkdownLink(source: string, start: number): number {
+  if (source[start] !== '[') return -1;
+  let depth = 1;
+  let index = start + 1;
+  while (index < source.length && depth > 0) {
+    const ch = source[index];
+    if (ch === '\\' && index + 1 < source.length) {
+      index += 2;
+      continue;
+    }
+    if (ch === '`') {
+      const codeEnd = matchCodeSpan(source, index);
+      if (codeEnd > 0) {
+        index = codeEnd;
+        continue;
+      }
+      while (source[index] === '`') index += 1;
+      continue;
+    }
+    if (ch === '[') depth += 1;
+    else if (ch === ']') depth -= 1;
+    index += 1;
+  }
+  if (depth !== 0) return -1;
+  const inlineEnd = matchLinkDestination(source, index);
+  if (inlineEnd > 0) return inlineEnd;
+  return matchReferenceLabel(source, index);
+}
 
 function issueLink(text: string) {
   for (const match of text.matchAll(ISSUE)) {
@@ -98,12 +216,72 @@ function issueLink(text: string) {
 function assignmentFields(source: string) {
   let assignee: string | null = null;
   let assignedBy: string | null = null;
-  const body = source.replace(ASSIGNMENT, (match, code, _space, key, user) => {
-    if (code) return match;
-    if (key.toLowerCase() === 'assignee') assignee = taskHandle(user);
-    else assignedBy = taskHandle(user);
-    return '';
-  });
+  let body = '';
+  let index = 0;
+
+  while (index < source.length) {
+    const ch = source[index];
+    if (ch === '\\' && index + 1 < source.length) {
+      body += source.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (ch === '`') {
+      const codeEnd = matchCodeSpan(source, index);
+      if (codeEnd > 0) {
+        body += source.slice(index, codeEnd);
+        index = codeEnd;
+      } else {
+        let runEnd = index;
+        while (source[runEnd] === '`') runEnd += 1;
+        body += source.slice(index, runEnd);
+        index = runEnd;
+      }
+      continue;
+    }
+    if (source.startsWith('<!--', index)) {
+      const commentEnd = source.indexOf('-->', index + 4);
+      if (commentEnd >= 0) {
+        body += source.slice(index, commentEnd + 3);
+        index = commentEnd + 3;
+        continue;
+      }
+    }
+    if (ch === '[') {
+      const wikiEnd = matchWikilink(source, index);
+      if (wikiEnd > 0) {
+        body += source.slice(index, wikiEnd);
+        index = wikiEnd;
+        continue;
+      }
+      const linkEnd = matchMarkdownLink(source, index);
+      if (linkEnd > 0) {
+        body += source.slice(index, linkEnd);
+        index = linkEnd;
+        continue;
+      }
+      const precededByBoundary = index === 0 || source[index - 1] === ' ' || source[index - 1] === '\t';
+      if (precededByBoundary) {
+        const match = ASSIGNMENT_FIELD.exec(source.slice(index));
+        if (match) {
+          if (
+            index > 0
+            && (source[index - 1] === ' ' || source[index - 1] === '\t')
+            && (body.endsWith(' ') || body.endsWith('\t'))
+          ) {
+            body = body.slice(0, -1);
+          }
+          if (match[1].toLowerCase() === 'assignee') assignee = taskHandle(match[2]);
+          else assignedBy = taskHandle(match[2]);
+          index += match[0].length;
+          continue;
+        }
+      }
+    }
+    body += ch;
+    index += 1;
+  }
+
   return { assignee, assignedBy, body, taskId: TASK_ID.exec(body)?.[1] ?? null };
 }
 
