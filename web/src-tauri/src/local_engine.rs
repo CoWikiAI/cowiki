@@ -6898,6 +6898,42 @@ mod tests {
     }
 
     #[test]
+    fn evidence_coverage_rejects_the_whole_result_if_a_later_hit_disappears() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let root = temp.path().join("space");
+        std::fs::create_dir_all(&root).unwrap();
+        let space = engine.add_space("Audit", "audit", &root).unwrap();
+        for name in ["east", "west"] {
+            std::fs::write(root.join(format!("{name}.md")), format!("# Venue {name}")).unwrap();
+        }
+        let options = super::HybridSearchOptions {
+            use_vector: Some(false),
+            max_hops: Some(0),
+            ..Default::default()
+        };
+        let old = engine
+            .hybrid_search(&space.slug, "Venue", &options)
+            .unwrap();
+        assert_eq!(old.evidence.len(), 2);
+
+        // Keep the first hit valid so checking only a prefix cannot pass.
+        std::fs::remove_file(root.join(&old.evidence[1].page_path)).unwrap();
+        engine.rebuild_search_index(&space.slug).unwrap();
+        let error =
+            LocalEngine::metadata_only_indices(&mut engine.db.lock().unwrap(), &space.id, &old)
+                .unwrap_err();
+        assert!(error.contains("Run hybrid_search again"), "{error}");
+
+        let (fresh, metadata_only) = engine
+            .hybrid_search_with_origins(&space.slug, "Venue", &options, true)
+            .unwrap();
+        assert_eq!(fresh.evidence.len(), 1);
+        assert_eq!(fresh.evidence[0].unit_id, old.evidence[0].unit_id);
+        assert!(metadata_only.is_empty());
+    }
+
+    #[test]
     fn engine_hybrid_search_and_validate_okf_work_across_multi_hop_space() {
         let temp = tempfile::tempdir().unwrap();
         let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
