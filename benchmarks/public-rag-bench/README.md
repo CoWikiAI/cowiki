@@ -7,7 +7,9 @@ Standalone, stdlib-only Python benchmark harness and **research prototype** eval
 ## Scoring version
 
 New RAMDocs summaries use `normalized-set-v2`. Strict EM requires equality of the
-normalized answer sets. Exact known-wrong predictions count as leakage even
+normalized answer sets. RAMDocs scoring preserves non-Latin letters and digits
+and keeps standalone article answers such as the letter A. These changes are
+local to RAMDocs scoring. Exact known-wrong predictions count as leakage even
 when they are substrings of gold answers. Relaxed scores reserve exact matches
 first and then use maximum one-to-one matching for the remaining candidates.
 

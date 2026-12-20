@@ -211,6 +211,20 @@ def _answer_matches(pred_norm: str, target_norm: str) -> bool:
 RAMDOCS_SCORER = "normalized-set-v2"
 
 
+def _ramdocs_answer_key(answer: str) -> str:
+    """Keep non-Latin letters and numbers when normalizing RAMDocs answers."""
+    # Keep the baseline's case, accent, punctuation and article handling,
+    # but ASCII-only encoding would turn both 北京 and 广州 into no answer.
+    decomposed = unicodedata.normalize("NFKD", answer).lower()
+    text = "".join(
+        ch for ch in decomposed
+        if ch not in string.punctuation and not unicodedata.combining(ch)
+    )
+    stripped = " ".join(re.sub(r"\b(a|an|the)\b", " ", text).split())
+    # A standalone answer such as the letter A is still a prediction.
+    return stripped or " ".join(text.split())
+
+
 def _relaxed_matches(predictions: Set[str], gold: Set[str]) -> Set[str]:
     """Maximum one-to-one matching, allowing an earlier match to move."""
     choices = {
@@ -241,7 +255,7 @@ def score_ramdocs_instance(
 ) -> Dict[str, Any]:
     """Use normalized set equality for strict EM and one-to-one matches for relaxed scores."""
     def normalized(items: Sequence[str]) -> Set[str]:
-        return {normalize_answer(str(item)) for item in items} - {""}
+        return {_ramdocs_answer_key(str(item)) for item in items} - {""}
 
     pred_norms = normalized(predicted_answers) - {"unknown", "none", "na", "n a"}
     gold_norms = normalized(gold_answers)

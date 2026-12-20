@@ -42,6 +42,22 @@ class TestBenchHarness(unittest.TestCase):
         with self.assertRaises(ValueError):
             chunk_document_body("anything", max_tokens=0)
 
+    def test_word_windows_respect_requested_overlap(self) -> None:
+        words = "red blue green gold silver grey purple salad"
+        self.assertEqual(chunk_document_body(words, 4, 0), ["red blue green gold", "silver grey purple salad"])
+        self.assertEqual(chunk_document_body(words, 4, 1), ["red blue green gold", "gold silver grey purple", "purple salad"])
+        with self.assertRaises(ValueError):
+            chunk_document_body(words, 4, -1)
+
+    def test_ramdocs_non_latin_answers_do_not_collapse_to_empty_or_shared_digits(self) -> None:
+        for wrong, gold in [("广州", "北京"), ("上海2025", "南京2025"), ("東京", "大阪"), ("A", "An")]:
+            score = score_ramdocs_instance([wrong], [gold], [wrong])
+            self.assertEqual(score["strict_em"], 0.0, (wrong, gold))
+            self.assertEqual(score["misinfo_leaked"], 1.0)
+            self.assertEqual(score_ramdocs_instance([], [gold], [])["recall"], 0.0)
+            self.assertEqual(score_ramdocs_instance([gold], [gold], [])["strict_em"], 1.0)
+        self.assertEqual(score_ramdocs_instance(["Cafe"], ["The Café"], [])["strict_em"], 1.0)
+
     def test_exact_wrong_answer_cannot_be_consumed_as_a_partial_gold(self) -> None:
         bad = score_ramdocs_instance(["York"], ["New York"], ["York"])
         for key in ("strict_em", "paper_em", "precision", "recall", "f1"):
@@ -79,7 +95,11 @@ class TestBenchHarness(unittest.TestCase):
             self.assertEqual(report["scorer"], "normalized-set-v2")
             self.assertEqual(report["EM_strict"], 0.0)
             self.assertEqual(report["MisinfoLeakRate"], 1.0)
-            for invalid in ([], [row, row], [dict(row, error="timeout")]):
+            for invalid in (
+                [], [row, row], [dict(row, error="timeout")], [dict(row, error="")],
+                [dict(row, idx=None)], [dict(row, idx=True)], [dict(row, idx="7")],
+                [dict(row, predicted_answers=[None])], [dict(row, gold_answers=[{}])],
+            ):
                 path.write_text("\n".join(map(json.dumps, invalid)), encoding="utf-8")
                 self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 

@@ -16,14 +16,16 @@ def rescore(path: Path) -> dict:
     with path.open(encoding="utf-8") as stream:
         for line, raw in enumerate(stream, 1):
             row = json.loads(raw)
-            if row.get("error"):
+            if not isinstance(row, dict) or type(row.get("idx")) is not int or row["idx"] < 0:
+                raise ValueError(f"Expected a row with a nonnegative integer index at line {line}")
+            if row.get("error") is not None:
                 raise ValueError(f"Failed prediction at line {line}. Retry it before scoring.")
             if row["idx"] in seen:
                 raise ValueError(f"Duplicate index at line {line}")
             seen.add(row["idx"])
             answers = [row[key] for key in ("predicted_answers", "gold_answers", "wrong_answers")]
-            if not all(isinstance(items, list) for items in answers):
-                raise ValueError(f"Expected lists of answers at line {line}")
+            if not all(isinstance(items, list) and all(isinstance(a, str) for a in items) for items in answers):
+                raise ValueError(f"Expected lists of answer strings at line {line}")
             scores.append(score_ramdocs_instance(*answers))
     if not scores:
         raise ValueError("No predictions found")

@@ -154,7 +154,7 @@ def main() -> None:
         agg["avg_prompt_tokens"] = round(sum(r["prompt_tokens"] for r in per_row) / len(per_row), 1)
         agg["avg_completion_tokens"] = round(sum(r["completion_tokens"] for r in per_row) / len(per_row), 1)
         agg["avg_llm_calls"] = round(sum(r["llm_calls"] for r in per_row) / len(per_row), 2)
-        agg["api_errors"] = sum(1 for r in per_row if r.get("error"))
+        agg["api_errors"] = sum(1 for r in per_row if r.get("error") is not None)
         agg["wall_time_sec"] = round(wall_sec, 2)
         summary_methods[method] = agg
 
