@@ -108,7 +108,12 @@ ever rewrite that one line.
 | Logseq markers | See above. |
 
 A task in a journal page without dates belongs to that day, so an unfinished
-item from yesterday's plan is overdue today.
+item from yesterday's plan is overdue today. **Today** shows today's tasks
+first, then overdue tasks from newest to oldest. **This week** lists the
+newest dates first within each status. **Upcoming** keeps the nearest dates
+first.
+
+![Tasks showing today, yesterday, two days ago, then an older task from the same plan](assets/tasks-newest-first.png)
 
 ### Sharing tasks
 
