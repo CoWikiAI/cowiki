@@ -26,7 +26,7 @@ CoWiki 当前实现了良好的 **Local-First 内核**（本地目录 + Git + �
 ### 1.3 非目标（Non-goals）
 
 - 本阶段不替换本地工作副本的目录结构与 Markdown/OKF 文件格式。
-- 本阶段不强制移除本地 `git2`（Checkpoint、Diff、`agent_changes` worktree）；本地去 Git 化作为独立的可选后续阶段说明（见 §8）。
+- 本阶段不强制移除本地 `git2`（Checkpoint、Diff、`agent_changes` worktree）；本地去 Git 化作为独立的可选后续阶段说明（见 §9）。
 - 本阶段不设计跨多种远端后端的自动双向桥接/多主实时同步。
 - 本阶段不设计插件的动态 `.so`/WASM 沙箱加载机制；首版采用编译期静态注册的 Rust trait registry（与 `EmbeddingProvider` 一致）。
 - 本阶段不修改 `cowiki-backend` 服务端实现。
@@ -128,7 +128,9 @@ pub enum EntryKind {
 #[serde(rename_all = "camelCase")]
 pub struct DocEntry {
     pub path: String,
-    pub content_hash: String, // SHA-256 hex
+    /// 内容 SHA-256 hex；当远端列表 API 不返回 SHA-256（如 S3 ETag、Git SHA-1、WebDAV）时为 `None`，
+    /// 同步引擎通过 `revision` 变化触发按需下载并在本地计算哈希，避免全量拉取。
+    pub content_hash: Option<String>,
     pub kind: EntryKind,
     pub revision: Revision,
     pub size_bytes: u64,
@@ -198,7 +200,7 @@ pub enum StoreError {
     RateLimited { retry_after_secs: Option<u64> },
     Network { message: String },
     InvalidConfig { message: String },
-    Unsupported { capability: &'static str },
+    Unsupported { capability: String },
     Internal { message: String },
 }
 ```
@@ -239,7 +241,9 @@ pub trait RemoteDocumentStore: Send + Sync {
         meta: &WriteMeta,
     ) -> Result<Revision, StoreError> {
         let _ = (changes, meta);
-        Err(StoreError::Unsupported { capability: "atomic_changeset" })
+        Err(StoreError::Unsupported {
+            capability: "atomic_changeset".to_string(),
+        })
     }
 
     /// 可选：暴露 Review 能力。
@@ -263,6 +267,29 @@ pub trait CollaborationProvider: Send + Sync {
     fn list_members(&self) -> Result<Vec<RemoteMember>, StoreError>;
     fn list_comments(&self, path: &str) -> Result<Vec<RemoteComment>, StoreError>;
     fn create_comment(&self, input: CreateCommentInput) -> Result<RemoteComment, StoreError>;
+}
+
+/// 远端绑定配置（对应 `.cowiki/remote.json` 与 `space_remotes`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBinding {
+    pub provider: String,
+    pub remote_id: String,
+    pub endpoint: Option<String>,
+    pub display_name: Option<String>,
+    pub config: serde_json::Value,
+}
+
+/// 驱动工厂与注册表：将绑定配置与凭据实例化为具体的 `RemoteDocumentStore`。
+pub trait RemoteProviderFactory: Send + Sync {
+    fn provider_id(&self) -> &'static str;
+    fn capabilities(&self) -> StoreCapabilities;
+    fn validate_config(&self, binding: &RemoteBinding) -> Result<(), StoreError>;
+    fn create(
+        &self,
+        binding: &RemoteBinding,
+        credential: Option<RemoteCredential>,
+    ) -> Result<Box<dyn RemoteDocumentStore>, StoreError>;
 }
 ```
 
@@ -314,6 +341,10 @@ CREATE TABLE IF NOT EXISTS space_remotes (
     UNIQUE (local_space_id, provider, remote_id)
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS space_remotes_default_idx
+    ON space_remotes(local_space_id)
+    WHERE is_default = 1;
+
 -- 与 Git 无关的通用三方同步状态表
 CREATE TABLE IF NOT EXISTS sync_state (
     remote_row_id TEXT NOT NULL REFERENCES space_remotes(id) ON DELETE CASCADE,
@@ -349,28 +380,41 @@ pub enum RemoteCredential {
 }
 ```
 
-- 桌面端默认实现对接操作系统 Keychain（macOS Keychain / Windows Credential Manager / Linux Secret Service）。
+- 桌面端默认实现对接操作系统 Keychain（macOS Keychain / Windows Credential Manager / Linux Secret Service）；注意当前 `web/src-tauri/Cargo.toml` 尚未引入 Keychain 依赖，Phase 2 需引入经审计的平台凭据库，并为 CI / 单元测试提供内存 `InMemoryCredentialStore`。
 - 日志与错误消息必须脱敏，禁止输出任何 Token 或 Authorization Header。
 
 ---
 
 ## 6. 通用同步状态机（支持非 Git）
 
-对于非 Git 后端（以及不走 Git 快路径的适配器），`SyncCoordinator` 基于 `sync_state` 执行标准三方比对：
+### 6.1 同步路径边界
 
-| `local_hash` vs `base_hash` | `remote_hash` vs `base_hash` | 动作 |
+同步器使用与 `LocalEngine` 一致的路径过滤器：
+- **纳入同步**：Space 内的知识内容（Markdown Pages、Sources、附件资源以及可共享的 Space 配置）。
+- **强制排除**：`.git/`、`.cowiki/cloud.json`、`.cowiki/remote.json`、`.cowiki/trash/`、`.cowiki/conflicts/`、临时文件及所有未通过 `safe_repo_path` 校验的路径。
+
+### 6.2 三方状态判定矩阵
+
+对于非 Git 后端（以及不走 Git 快路径的适配器），`SyncCoordinator` 基于 `sync_state` 执行标准三方比对。**远端是否变化优先通过 `remote_rev != base_remote_rev` 判定**（仅当远端版本变化时才按需下载并计算 `remote_hash`）：
+
+| 本地状态（对比 `base_hash`） | 远端状态（对比 `base_remote_rev`） | 动作 |
 | :--- | :--- | :--- |
 | 未变 | 未变 | 跳过（`synced`） |
-| 已变 | 未变 | 上传：`put_content(expected_rev = base_remote_rev)`，成功后更新 `base_*` |
-| 未变 | 已变 | 下载：原子写入本地临时文件并 `rename`，更新 `base_*` |
-| 已变 | 已变（且 `local_hash != remote_hash`） | 标记 `conflicted`，保留双方内容与基准，交由 UI 做文本 Diff（复用 `similar`） |
-| 已变 | 已变（且 `local_hash == remote_hash`） | 视为已收敛，仅更新 `base_remote_rev` |
-| 本地删除 | 未变 | `delete_entry(expected_rev = base_remote_rev)` |
+| 新增（无 `base`） | 不存在 | 上传新建：`put_content(expected_rev = None)` |
+| 不存在（无 `base`） | 新增 | 下载新建：原子写入本地并记录 `base_*` |
+| 新增（无 `base`） | 新增 | 下载对比：`local_hash == remote_hash` 则收敛为 `synced`；否则标记 `conflicted` |
+| 已变 | 未变 | 上传更新：`put_content(expected_rev = base_remote_rev)`，成功后更新 `base_*` |
+| 未变 | 已变 | 下载覆盖：原子写入本地临时文件并 `rename`，更新 `base_*` |
+| 已变 | 已变 | 下载对比：`local_hash == remote_hash` 则收敛；否则标记 `conflicted`，将远端副本暂存到 `.cowiki/conflicts/` 供 UI 展示 Diff（复用 `similar`） |
+| 本地删除 | 未变 | `delete_entry(expected_rev = base_remote_rev)`，成功后清理 `sync_state` 行 |
 | 未变 | 远端删除 | 删除本地前先备份到 `.cowiki/trash/` 或提示确认，避免静默丢数据 |
+| 本地删除 | 已变（或本地已变 + 远端删除） | 删改冲突：标记 `conflicted`，交由用户选择“保留本地”或“接受删除/远端版本” |
+| 本地删除 | 远端删除 | 双方已收敛，清理 `sync_state` 行 |
 
-**安全约束**：
+**安全与一致性约束**：
 - **路径校验**：所有远端返回的 `path` 必须通过现有的 `safe_repo_path` 等价校验，拒绝 `..`、绝对路径与符号链接逃逸。
 - **原子写入**：下载覆盖本地文件时先写同目录临时文件再原子替换，防止半写损坏。
+- **派生索引联动**：同步写入或删除本地工作副本文件后，必须触发 `cowiki-knowledge` SQLite 索引的增量更新或 stale 标记，保证搜索与链接图与最新文件内容一致（[ADR 0005](../../adr/0005-derived-indexes-are-rebuildable.md)）。
 - **部分失败处理**：非原子后端（如 S3）批量写入中途失败时，已成功的条目更新 `sync_state`，失败条目保留原状态并返回可重试摘要，避免全量状态错乱。
 - **并发互斥**：同步写本地工作副本时复用 `LocalEngine::mutation_lock`，避免与用户保存或 Agent 合并产生竞态。
 
@@ -394,7 +438,7 @@ pub enum RemoteCredential {
 
 ### 8.1 Tauri IPC 命令演进
 
-将现有的 CoWiki Cloud 专用命令（`cloud_link_space`、`cloud_sync_if_clean`、`cloud_submit`、`cloud_rebase_continue`、`cloud_rebase_abort`）逐步抽象为通用命令：
+将现有的 CoWiki Cloud 专用命令（`cloud_link_space`、`cloud_get_status`、`cloud_sync_if_clean`、`cloud_submit`、`cloud_rebase_continue`、`cloud_rebase_abort`）逐步抽象为通用命令：
 
 - `remote_list_providers()` → 返回已注册驱动及其 `StoreCapabilities` 与配置 Schema。
 - `remote_link(space_slug, provider, remote_id, endpoint, config, credential)`
