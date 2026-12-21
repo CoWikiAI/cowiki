@@ -612,7 +612,7 @@ export function FlashcardsView({ workspaceSlug, deck: deckPath, studying: studyS
         <p className="flex items-center gap-2 py-10 text-small text-text-tertiary"><LoaderCircle className="size-3.5 animate-spin" /> {t('Collecting cards…')}</p>
       ) : cards.length === 0 ? (
         <ViewEmpty>
-          <span>{t('No cards yet. Tag a list item with #card to make one.')}</span>
+          <span>{t('No cards yet. Tag a list item with #card (or use {{cloze …}} or #flashcards with Question :: Answer) to make one.')}</span>
         </ViewEmpty>
       ) : (
         <>

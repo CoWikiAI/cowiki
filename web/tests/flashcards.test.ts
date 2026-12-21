@@ -247,3 +247,73 @@ test('tagging a card keeps its review history', () => {
   const adopted = adoptMovedCards(after, store);
   assert.equal(adopted.cards[after[0].id]?.repeats, 3);
 });
+
+test('Chinese punctuation around #card, #card/subdeck, numbered cards, indented answers and standalone cloze all work', () => {
+  const md = [
+    '- 什么是闭包？#card',
+    '  函数及其词法环境的组合',
+    '- 什么是事件循环 #card。',
+    '  - 宏任务与微任务队列',
+    '- 什么是原型链？#card/JS/基础',
+    '  - 对象通过 __proto__ 向上查找属性',
+    '1. 什么是虚拟 DOM？ #card',
+    '   - 用 JS 对象描述 UI 树',
+    '- Rust 提供 {{cloze 零成本}} 抽象',
+  ].join('\n');
+  const cards = parseCards('JS.md', md);
+  assert.deepEqual(
+    cards.map((c) => [c.front, c.back, c.cloze, c.decks]),
+    [
+      ['什么是闭包？', '函数及其词法环境的组合', false, ['Unsorted']],
+      ['什么是事件循环。', '- 宏任务与微任务队列', false, ['Unsorted']],
+      ['什么是原型链？', '- 对象通过 __proto__ 向上查找属性', false, ['JS/基础']],
+      ['什么是虚拟 DOM？', '- 用 JS 对象描述 UI 树', false, ['Unsorted']],
+      ['Rust 提供 {{cloze 零成本}} 抽象', '', true, ['Unsorted']],
+    ],
+  );
+});
+
+test('Obsidian #flashcards syntax supports inline :: / ::: and multiline ? / ?? without false positives', () => {
+  const obsidian = [
+    '#flashcards/Japanese',
+    '食べる :: to eat',
+    '飲む ::: to drink',
+    '',
+    'What is SM-5?',
+    '?',
+    'A spaced repetition algorithm.',
+    '',
+    'Front',
+    '??',
+    'Back',
+    '',
+    '```',
+    'ignored :: inside code',
+    '```',
+  ].join('\n');
+  const cards = parseCards('Notes.md', obsidian);
+  assert.deepEqual(
+    cards.map((c) => [c.front, c.back, c.decks]),
+    [
+      ['食べる', 'to eat', ['Japanese']],
+      ['飲む', 'to drink', ['Japanese']],
+      ['to drink', '飲む', ['Japanese']],
+      ['What is SM-5?', 'A spaced repetition algorithm.', ['Japanese']],
+      ['Front', 'Back', ['Japanese']],
+      ['Back', 'Front', ['Japanese']],
+    ],
+  );
+
+  // Ordinary notes without #flashcards ignore `key:: value` and `a :: b`.
+  assert.deepEqual(parseCards('Plain.md', 'key:: value\nfoo :: bar\nQ\n?\nA\n'), []);
+
+  // Frontmatter `#flashcards/Math` enables Obsidian cards across the page, and inline `#card` enables `::` on a single line.
+  const fm = '---\ntags: [flashcards/Math]\n---\nDerivative of sin(x) :: cos(x)\n';
+  assert.deepEqual(parseCards('Calc.md', fm).map((c) => [c.front, c.back, c.decks]), [
+    ['Derivative of sin(x)', 'cos(x)', ['Math']],
+  ]);
+  const single = '- TCP vs UDP :: Connection-oriented vs connectionless #card #Network\n';
+  assert.deepEqual(parseCards('Net.md', single).map((c) => [c.front, c.back, c.decks]), [
+    ['TCP vs UDP', 'Connection-oriented vs connectionless', ['Network']],
+  ]);
+});

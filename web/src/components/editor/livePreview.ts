@@ -40,17 +40,29 @@ class BulletWidget extends WidgetType {
   eq() { return true; }
 }
 
+type CheckboxVisualState = 'todo' | 'done' | 'doing' | 'cancelled';
+
+function taskStateOf(marker: string): CheckboxVisualState {
+  if (/x/i.test(marker)) return 'done';
+  if (marker.includes('/')) return 'doing';
+  if (marker.includes('-')) return 'cancelled';
+  return 'todo';
+}
+
 class CheckboxWidget extends WidgetType {
-  checked: boolean;
-  constructor(checked: boolean) { super(); this.checked = checked; }
+  visual: CheckboxVisualState;
+  constructor(visual: CheckboxVisualState) { super(); this.visual = visual; }
   toDOM() {
     const box = document.createElement('input');
     box.type = 'checkbox';
-    box.checked = this.checked;
+    box.checked = this.visual === 'done' || this.visual === 'cancelled';
     box.className = 'cm-lp-checkbox';
+    if (this.visual !== 'todo' && this.visual !== 'done') {
+      box.dataset.taskState = this.visual;
+    }
     return box;
   }
-  eq(other: CheckboxWidget) { return other.checked === this.checked; }
+  eq(other: CheckboxWidget) { return other.visual === this.visual; }
   ignoreEvent() { return false; }
 }
 
@@ -277,9 +289,16 @@ interface Built {
 function buildDecorations(view: EditorView): Built {
   const decos: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
+  const skipInline: Array<[number, number]> = [];
+  const extTaskMarkers = new Set<number>();
   const { state } = view;
   const doc = state.doc;
   const tree = syntaxTree(state);
+
+  const markSkip = (a: number, b: number) => {
+    if (b > a) skipInline.push([a, b]);
+  };
+  const overlapsSkip = (a: number, b: number) => skipInline.some(([s, e]) => a < e && b > s);
 
   /** True when a selection endpoint or range touches [from, to]. */
   const reveal = (from: number, to: number) =>
@@ -374,6 +393,7 @@ function buildDecorations(view: EditorView): Built {
           lineDeco(nFrom, `cm-lp-h${headingLevel}`);
           const mark = nodeRef.node.getChild('HeaderMark');
           if (mark && mark.from === doc.lineAt(nFrom).from) {
+            markSkip(mark.from, withSpace(mark.to));
             if (revealLine(nFrom, nTo)) decos.push(Decoration.mark({ class: 'cm-lp-hmark' }).range(mark.from, withSpace(mark.to)));
             else hideMark(mark.from, mark.to);
           }
@@ -395,10 +415,13 @@ function buildDecorations(view: EditorView): Built {
             return;
 
           case 'InlineCode':
+            markSkip(nFrom, nTo);
             if (!reveal(nFrom, nTo)) hideChildMarks(nodeRef.node, 'CodeMark');
             return;
 
           case 'Link': {
+            if (extTaskMarkers.has(nFrom)) return false;
+            markSkip(nFrom, nTo);
             if (reveal(nFrom, nTo)) return;
             // `[!tip]` opening a callout is not a link (see Blockquote).
             if (state.sliceDoc(nFrom, nFrom + 2) === '[!' && inside(nodeRef.node, new Set(['Blockquote']))) return false;
@@ -422,6 +445,7 @@ function buildDecorations(view: EditorView): Built {
           }
 
           case 'Image': {
+            markSkip(nFrom, nTo);
             if (revealLine(nFrom, nTo)) return;
             const node = nodeRef.node;
             const url = node.getChild('URL');
@@ -437,6 +461,7 @@ function buildDecorations(view: EditorView): Built {
 
           case 'WikiLink': {
             const embedded = nFrom > 0 && state.sliceDoc(nFrom - 1, nFrom) === '!';
+            markSkip(embedded ? nFrom - 1 : nFrom, nTo);
             if (reveal(embedded ? nFrom - 1 : nFrom, nTo)) return;
             const inner = state.sliceDoc(nFrom + 2, nTo - 2);
             const pipe = inner.indexOf('|');
@@ -455,8 +480,9 @@ function buildDecorations(view: EditorView): Built {
             decos.push(hide.range(nTo - 2, nTo));
             const textFrom = nFrom + 2 + (pipe >= 0 ? pipe + 1 : 0);
             if (nTo - 2 > textFrom) {
+              const isCardLink = !embedded && target.toLowerCase() === 'card';
               decos.push(Decoration.mark({
-                class: 'cm-lp-wikilink',
+                class: isCardLink ? 'cm-lp-wikilink cm-lp-card-tag' : 'cm-lp-wikilink',
                 attributes: { 'data-lp-wikilink': target },
               }).range(textFrom, nTo - 2));
             }
@@ -492,24 +518,71 @@ function buildDecorations(view: EditorView): Built {
           case 'ListMark': {
             const text = state.sliceDoc(nFrom, nTo);
             const end = withSpace(nTo);
+            const hasSpace = end > nTo;
+            const line = doc.lineAt(nFrom);
+            const afterMark = state.sliceDoc(end, line.to);
+            const isGfmTask = state.sliceDoc(end, end + 1) === '[' && nodeRef.node.nextSibling?.name === 'Task';
+            const extTask = !isGfmTask ? /^\[([ xX/-])\][ \t]/.exec(afterMark) : null;
+            markSkip(nFrom, end);
             if (/^[-*+]$/.test(text)) {
               // A task's checkbox stands in for its bullet.
-              if (state.sliceDoc(end, end + 1) === '[' && nodeRef.node.nextSibling?.name === 'Task') hideMarker(nFrom, end);
-              else {
-                decos.push(Decoration.replace({ widget: new BulletWidget() }).range(nFrom, end));
-                atomic.push(hide.range(nFrom, end));
+              if (isGfmTask || extTask) {
+                hideMarker(nFrom, end);
+                if (extTask) {
+                  const boxEnd = end + extTask[0].length;
+                  const visual = taskStateOf(extTask[0]);
+                  extTaskMarkers.add(end);
+                  markSkip(end, boxEnd);
+                  decos.push(Decoration.replace({ widget: new CheckboxWidget(visual) }).range(end, boxEnd));
+                  atomic.push(hide.range(end, boxEnd));
+                  if (visual === 'cancelled' && line.to > boxEnd) {
+                    decos.push(Decoration.mark({ class: 'cm-lp-task-cancelled' }).range(boxEnd, line.to));
+                  }
+                }
+              } else {
+                // While typing `-` / `- ` on a fresh item or an in-progress `- [` / `- []` / `- [ ]`
+                // task prefix, keep the raw marker visible so `- [ ] ` turns directly into a
+                // checkbox without flashing a bullet dot in between.
+                const listItem = nodeRef.node.parent;
+                const hasListSiblings = Boolean(listItem?.prevSibling || listItem?.nextSibling);
+                const typingTaskPrefix = /^\[[ xX/-]?\]?$/.test(afterMark);
+                const typingFreshBullet = !hasSpace || (afterMark === '' && !hasListSiblings);
+                if (revealLine(line.from, line.to) && (typingTaskPrefix || typingFreshBullet)) {
+                  decos.push(Decoration.mark({ class: 'cm-lp-raw-mark' }).range(nFrom, end));
+                } else {
+                  decos.push(Decoration.replace({ widget: new BulletWidget() }).range(nFrom, end));
+                  atomic.push(hide.range(nFrom, end));
+                }
               }
+            } else if (!hasSpace && revealLine(line.from, line.to)) {
+              // Keep `1.` inline until a trailing space exists: WebKit turns a
+              // space typed at the end of an `inline-block` span into U+00A0
+              // (NBSP), which breaks CommonMark ordered-list parsing on macOS.
+              decos.push(Decoration.mark({ class: 'cm-lp-raw-mark' }).range(nFrom, nTo));
             } else {
               decos.push(Decoration.mark({ class: 'cm-lp-ol-mark' }).range(nFrom, nTo));
               if (end > nTo) hideMarker(nTo, end);
+              if (extTask) {
+                const boxEnd = end + extTask[0].length;
+                const visual = taskStateOf(extTask[0]);
+                extTaskMarkers.add(end);
+                markSkip(end, boxEnd);
+                decos.push(Decoration.replace({ widget: new CheckboxWidget(visual) }).range(end, boxEnd));
+                atomic.push(hide.range(end, boxEnd));
+                if (visual === 'cancelled' && line.to > boxEnd) {
+                  decos.push(Decoration.mark({ class: 'cm-lp-task-cancelled' }).range(boxEnd, line.to));
+                }
+              }
             }
             return;
           }
 
           case 'TaskMarker': {
-            const checked = /x/i.test(state.sliceDoc(nFrom, nTo));
-            decos.push(Decoration.replace({ widget: new CheckboxWidget(checked) }).range(nFrom, withSpace(nTo)));
-            atomic.push(hide.range(nFrom, withSpace(nTo)));
+            const boxEnd = withSpace(nTo);
+            const visual = taskStateOf(state.sliceDoc(nFrom, nTo));
+            markSkip(nFrom, boxEnd);
+            decos.push(Decoration.replace({ widget: new CheckboxWidget(visual) }).range(nFrom, boxEnd));
+            atomic.push(hide.range(nFrom, boxEnd));
             return;
           }
 
@@ -521,6 +594,7 @@ function buildDecorations(view: EditorView): Built {
             return;
 
           case 'FencedCode': {
+            markSkip(nFrom, nTo);
             const marks = nodeRef.node.getChildren('CodeMark');
             const closed = marks.length > 1 && doc.lineAt(marks[marks.length - 1].from).from !== doc.lineAt(nFrom).from;
             const shown = revealLine(nFrom, nTo);
@@ -536,18 +610,104 @@ function buildDecorations(view: EditorView): Built {
           }
 
           case 'Frontmatter':
+            markSkip(nFrom, nTo);
             eachLine(nFrom, nTo, (lineFrom) => lineDeco(lineFrom, 'cm-lp-frontmatter'));
             return;
 
           case 'Table':
+            markSkip(nFrom, nTo);
             eachLine(nFrom, nTo, (lineFrom) => lineDeco(lineFrom, 'cm-lp-table'));
             return;
         }
       },
     });
+
+    // Inline Obsidian / Logseq syntax outside code, links, frontmatter, and tables:
+    // `%%comment%%`, `{{cloze ...}}`, `==highlight==`, `#card`, `#flashcards`, and `#tag`.
+    for (let pos = from; pos <= to;) {
+      const line = doc.lineAt(pos);
+      if (line.text.length > 0) {
+        const at = tree.resolveInner(line.from, 1);
+        if (!inside(at, NO_GAPS)) {
+          decorateInlineExtensions(line.text, line.from, reveal, overlapsSkip, markSkip, decos);
+        }
+      }
+      if (line.to >= to) break;
+      pos = line.to + 1;
+    }
   }
 
   return { decorations: Decoration.set(decos, true), atomic: Decoration.set(atomic, true) };
+}
+
+const INLINE_COMMENT = /%%[^%\n]+%%/g;
+const INLINE_CLOZE = /\{\{cloze:?\s+((?:(?!\}\})[^\n])+?)\}\}/g;
+const INLINE_HIGHLIGHT = /==([^=\n]+?)==/g;
+const INLINE_TAG = /(^|[\s，。？！：；、（）【】《》“”‘’])(#[\p{L}][\p{L}\p{N}_/-]*)/gu;
+const FLASHCARD_TAG = /^#(?:card|flashcards?)(?:\/.*)?$/i;
+
+function decorateInlineExtensions(
+  text: string,
+  lineFrom: number,
+  reveal: (from: number, to: number) => boolean,
+  overlapsSkip: (from: number, to: number) => boolean,
+  markSkip: (from: number, to: number) => void,
+  decos: Range<Decoration>[],
+) {
+  for (const match of text.matchAll(INLINE_COMMENT)) {
+    const start = lineFrom + match.index;
+    const end = start + match[0].length;
+    if (overlapsSkip(start, end)) continue;
+    markSkip(start, end);
+    if (reveal(start, end)) decos.push(Decoration.mark({ class: 'cm-lp-comment' }).range(start, end));
+    else decos.push(hide.range(start, end));
+  }
+
+  for (const match of text.matchAll(INLINE_CLOZE)) {
+    const start = lineFrom + match.index;
+    const end = start + match[0].length;
+    if (overlapsSkip(start, end)) continue;
+    markSkip(start, end);
+    const inner = match[1];
+    const openEnd = start + match[0].indexOf(inner);
+    const closeStart = end - 2;
+    if (reveal(start, end)) {
+      decos.push(Decoration.mark({ class: 'cm-lp-mark-dim' }).range(start, openEnd));
+      decos.push(Decoration.mark({ class: 'cm-lp-cloze' }).range(openEnd, closeStart));
+      decos.push(Decoration.mark({ class: 'cm-lp-mark-dim' }).range(closeStart, end));
+    } else {
+      decos.push(hide.range(start, openEnd));
+      decos.push(Decoration.mark({ class: 'cm-lp-cloze' }).range(openEnd, closeStart));
+      decos.push(hide.range(closeStart, end));
+    }
+  }
+
+  for (const match of text.matchAll(INLINE_HIGHLIGHT)) {
+    const start = lineFrom + match.index;
+    const end = start + match[0].length;
+    if (overlapsSkip(start, end)) continue;
+    markSkip(start, end);
+    if (reveal(start, end)) {
+      decos.push(Decoration.mark({ class: 'cm-lp-mark-dim' }).range(start, start + 2));
+      decos.push(Decoration.mark({ class: 'cm-lp-highlight' }).range(start + 2, end - 2));
+      decos.push(Decoration.mark({ class: 'cm-lp-mark-dim' }).range(end - 2, end));
+    } else {
+      decos.push(hide.range(start, start + 2));
+      decos.push(Decoration.mark({ class: 'cm-lp-highlight' }).range(start + 2, end - 2));
+      decos.push(hide.range(end - 2, end));
+    }
+  }
+
+  for (const match of text.matchAll(INLINE_TAG)) {
+    const lead = match[1];
+    const tag = match[2];
+    const start = lineFrom + match.index + lead.length;
+    const end = start + tag.length;
+    if (overlapsSkip(start, end)) continue;
+    decos.push(Decoration.mark({
+      class: FLASHCARD_TAG.test(tag) ? 'cm-lp-card-tag' : 'cm-lp-tag',
+    }).range(start, end));
+  }
 }
 
 /**
@@ -602,13 +762,14 @@ export const livePreviewTables = StateField.define<DecorationSet>({
 
 // ── Click handling ───────────────────────────────────────────────────
 
-/** Toggle the `[ ]`/`[x]` marker that starts at the widget's position. */
+/** Toggle the `[ ]`/`[x]`/`[/]`/`[-]` marker that starts at the widget's position. */
 function toggleCheckbox(view: EditorView, pos: number): boolean {
   const text = view.state.sliceDoc(pos, pos + 3);
-  const m = /^\[( |x|X)\]$/.exec(text);
+  const m = /^\[( |x|X|\/|-)\]$/.exec(text);
   if (!m) return false;
+  const next = m[1] === ' ' || m[1] === '/' ? '[x]' : '[ ]';
   view.dispatch({
-    changes: { from: pos, to: pos + 3, insert: m[1] === ' ' ? '[x]' : '[ ]' },
+    changes: { from: pos, to: pos + 3, insert: next },
   });
   return true;
 }
@@ -655,7 +816,7 @@ export const livePreview = ViewPlugin.fromClass(
 );
 
 /** Hidden block markup at the start of a line: indentation, `- `, `1. `, `- [ ] `, `> `. */
-const LINE_MARKUP = /^(?:\s*(?:[-*+]|\d+[.)])(?:\s+\[[ xX]\])?\s+|\s*(?:>\s?)+)/;
+const LINE_MARKUP = /^(?:\s*(?:[-*+]|\d+[.)])(?:\s+\[[ xX/-]\])?\s+|\s*(?:>\s?)+)/;
 
 /**
  * The caret never sits inside hidden list or quote markup: Home and clicks at
