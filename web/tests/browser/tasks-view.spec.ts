@@ -157,6 +157,30 @@ test('offline fallback remembers a local handle and refuses stale assignments', 
   await expect(assign).toHaveText('@someone');
 });
 
+test('Today and All open show the newest tasks first across pages', async ({ page }) => {
+  const plan = [
+    '- [ ] Archive outline 📅 2023-01-12',
+    '- [ ] Review slides 📅 2026-11-23',
+    '- [ ] Publish notes 📅 2026-11-24',
+  ].join('\n');
+  await desktop(page, new Map([
+    ['Plan.md', plan],
+    ['journal/2026-11-22.md', '- TODO Confirm speakers'],
+  ]));
+  await openTasks(page);
+
+  const rows = page.getByRole('listitem').filter({ has: page.getByRole('checkbox') });
+  const order = [/Publish notes/, /Review slides/, /Confirm speakers/, /Archive outline/];
+  await expect(rows).toHaveText(order);
+  await page.getByRole('button', { name: 'Board', exact: true }).click();
+  await expect(page.getByRole('list', { name: 'To do' }).getByRole('listitem')).toHaveText(order);
+
+  await page.getByRole('button', { name: 'Task filters' }).click();
+  await page.getByRole('button', { name: 'Unassigned', exact: true }).click();
+  await expect(page.getByRole('tab', { name: /^All open/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(rows).toHaveText(order);
+});
+
 test('a list growing past the window does not narrow the column', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 600 });
   await desktop(page);

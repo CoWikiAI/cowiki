@@ -236,11 +236,25 @@ test('groups open tasks by day and keeps journal tasks on their day', () => {
     ...extractTasks('projects/a.md', '- [ ] due tomorrow 📅 2026-11-01\n- [ ] someday idea\n- [ ] late 📅 2026-10-01'),
   ];
   const groups = groupTasks(tasks, '2026-10-31');
-  assert.deepEqual(groups.overdue.map((task) => task.text), ['late', 'leftover from yesterday']);
+  assert.deepEqual(groups.overdue.map((task) => task.text), ['leftover from yesterday', 'late']);
   assert.deepEqual(groups.today.map((task) => task.text), ['today plan']);
   assert.deepEqual(groups.upcoming.map((task) => task.text), ['due tomorrow']);
   assert.deepEqual(groups.someday.map((task) => task.text), ['someday idea']);
   assert.deepEqual(groups.done.map((task) => task.text), ['done today']);
+});
+
+test('recent overdue tasks come first without reversing priorities, line order or upcoming dates', () => {
+  const tasks = extractTasks('Plan.md', [
+    '- [ ] Old 📅 2023-01-12',
+    '- [ ] First 📅 2026-10-30',
+    '- [ ] Second 📅 2026-10-30',
+    '- [ ] Urgent ⏫ 📅 2026-10-30',
+    '- [ ] Later 📅 2026-12-01',
+    '- [ ] Tomorrow 📅 2026-11-01',
+  ].join('\n'));
+  const groups = groupTasks(tasks, '2026-10-31');
+  assert.deepEqual(groups.overdue.map((task) => task.text), ['Urgent', 'First', 'Second', 'Old']);
+  assert.deepEqual(groups.upcoming.map((task) => task.text), ['Tomorrow', 'Later']);
 });
 
 test('cancelled tasks reopen instead of being marked done', () => {
@@ -272,21 +286,25 @@ test('the week board collects open, in-progress and finished tasks', () => {
     '- [ ] Next week 📅 2026-11-03',
     '- [ ] No date',
     '- [/] Doing no date',
+    '- [/] Doing overdue 📅 2026-10-20',
+    '- [/] Doing this week 📅 2026-10-28',
     '- [/] Doing later 📅 2026-11-20',
     '- [x] Done this week ✅ 2026-10-27',
+    '- [x] Done later ✅ 2026-10-29',
     '- [x] Done before ✅ 2026-10-19',
     '- [-] Cancelled 📅 2026-10-28',
   ].join('\n'));
   const board = weekBoard(tasks, '2026-10-26', '2026-11-01');
-  assert.deepEqual(board.todo.map((task) => task.text), ['Overdue', 'This week']);
-  assert.deepEqual(board.doing.map((task) => task.text), ['Doing no date']);
-  assert.deepEqual(board.done.map((task) => task.text), ['Done this week']);
+  assert.deepEqual(board.todo.map((task) => task.text), ['This week', 'Overdue']);
+  assert.deepEqual(board.doing.map((task) => task.text), ['Doing this week', 'Doing overdue', 'Doing no date']);
+  assert.deepEqual(board.done.map((task) => task.text), ['Done later', 'Done this week']);
 });
 
 test('any list tab reads as a board: open tasks by status, Done is what finished today', () => {
   const today = '2026-11-24';
   const tasks = extractTasks('Plan.md', [
     '- [ ] Overdue 📅 2026-11-20',
+    '- [ ] Due today 📅 2026-11-24',
     '- [/] Doing today 📅 2026-11-24',
     '- [ ] Later 📅 2026-12-01',
     '- [/] Doing later 📅 2026-12-02',
@@ -299,7 +317,7 @@ test('any list tab reads as a board: open tasks by status, Done is what finished
   const text = (items: { text: string }[]) => items.map((task) => task.text);
 
   const todayBoard = tabBoard(tasks, groups, 'today', today);
-  assert.deepEqual(text(todayBoard.todo), ['Overdue']);
+  assert.deepEqual(text(todayBoard.todo), ['Due today', 'Overdue']);
   assert.deepEqual(text(todayBoard.doing), ['Doing today']);
   assert.deepEqual(text(todayBoard.done), ['Finished later task', 'Finished today']);
 

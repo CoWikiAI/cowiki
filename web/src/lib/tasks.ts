@@ -540,7 +540,7 @@ export interface WeekBoard {
   done: TaskItem[];
 }
 
-const byDay = (left: TaskItem, right: TaskItem) => (taskDay(left) ?? '9999').localeCompare(taskDay(right) ?? '9999');
+const newestDayFirst = (left: TaskItem, right: TaskItem) => (taskDay(right) ?? '').localeCompare(taskDay(left) ?? '');
 
 /** Tasks for one week as board columns. Doing tasks without a date always show. */
 export function weekBoard(tasks: TaskItem[], first: string, last: string): WeekBoard {
@@ -551,14 +551,14 @@ export function weekBoard(tasks: TaskItem[], first: string, last: string): WeekB
   return {
     first,
     last,
-    todo: tasks.filter((task) => task.status === 'todo' && due(task)).sort(byDay),
-    doing: tasks.filter((task) => task.status === 'doing' && (taskDay(task) === null || due(task))).sort(byDay),
+    todo: tasks.filter((task) => task.status === 'todo' && due(task)).sort(newestDayFirst),
+    doing: tasks.filter((task) => task.status === 'doing' && (taskDay(task) === null || due(task))).sort(newestDayFirst),
     done: tasks
       .filter((task) => {
         const doneDay = effectiveDoneDate(task);
         return task.status === 'done' && doneDay !== null && doneDay >= first && doneDay <= last;
       })
-      .sort((left, right) => (effectiveDoneDate(left) ?? '').localeCompare(effectiveDoneDate(right) ?? '')),
+      .sort((left, right) => (effectiveDoneDate(right) ?? '').localeCompare(effectiveDoneDate(left) ?? '')),
   };
 }
 
@@ -645,7 +645,7 @@ export function groupTasks(tasks: TaskItem[], today: string, doneLimit = 50): Ta
     else if (day === today) groups.today.push(task);
     else groups.upcoming.push(task);
   }
-  groups.overdue.sort(compareTasks);
+  groups.overdue.sort((left, right) => newestDayFirst(left, right) || compareTasks(left, right));
   groups.today.sort(compareTasks);
   groups.upcoming.sort(compareTasks);
   groups.someday.sort(compareTasks);
@@ -672,7 +672,7 @@ export function tabBoard(
   tab: 'today' | 'upcoming' | 'someday',
   today: string,
 ): Pick<WeekBoard, 'todo' | 'doing' | 'done'> {
-  const open = tab === 'today' ? [...groups.overdue, ...groups.today] : groups[tab];
+  const open = tab === 'today' ? [...groups.today, ...groups.overdue] : groups[tab];
   const inTab = (task: TaskItem) => {
     if (tab === 'today') return true;
     const day = taskDay(task);
