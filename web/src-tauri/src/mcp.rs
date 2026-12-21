@@ -312,6 +312,7 @@ fn get_space_context(session: &McpSession) -> Result<Value, String> {
             "Check citations with get_page using path, start_line and end_line. Read the full page before editing. Cite relative file paths.",
             "Respect OKF v0.3 governance fields (status, stale_after, trust_tier, verified, redirect_to) and demote verified: true to false (trust_tier: agent_draft, generated: true) when an agent edits a human-verified page.",
             "Use standard Markdown links as the portable relationship graph; wikilinks are an extension.",
+            "Preserve [assignee:: @name], [assigned-by:: @name] and cowiki-task IDs. Link an existing issue on the task line with ordinary Markdown only when requested; do not change the issue.",
             "Use validate_okf for read-only conformance, staleness, redirect, and broken-link diagnostics.",
             "The index is derived; Markdown files are the source of truth."
         ]

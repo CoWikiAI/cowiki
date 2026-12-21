@@ -32,6 +32,10 @@ export interface TaskItem {
   doneDate: string | null;
   priority: TaskPriority | null;
   tags: string[];
+  taskId: string | null;
+  assignee: string | null;
+  assignedBy: string | null;
+  issueUrl: string | null;
   /** Day of the journal entry that contains the task, if any. */
   journalDate: string | null;
 }
@@ -57,6 +61,229 @@ const LOGSEQ_PRIORITIES: Record<string, TaskPriority> = { A: 'high', B: 'medium'
 const LOGSEQ_DATE = /^\s*(SCHEDULED|DEADLINE):\s*<(\d{4}-\d{2}-\d{2})[^>]*>/;
 const INLINE_FIELD = /[[(]\s*(due|scheduled|start|completion|done)\s*::\s*(\d{4}-\d{2}-\d{2})\s*[\])]/gi;
 const TAG = /(^|\s)#([\p{L}\p{N}_/-]+)/gu;
+
+export type TaskScope = 'team' | 'mine' | 'sent' | 'unassigned';
+
+export function taskHandle(value: string | null): string | null {
+  const handle = value?.trim().replace(/^@/, '').toLowerCase();
+  return handle && /^[a-z0-9][a-z0-9_-]{0,38}$/.test(handle) ? handle : null;
+}
+
+export function filterTasks(items: TaskItem[], scope: TaskScope, me: string | null): TaskItem[] {
+  const handle = taskHandle(me);
+  switch (scope) {
+    case 'mine': return items.filter(item => handle !== null && item.assignee === handle);
+    case 'sent': return items.filter(item => handle !== null && item.assignedBy === handle && item.assignee !== null);
+    case 'unassigned': return items.filter(item => !item.assignee);
+    case 'team': return items;
+  }
+}
+
+// Only standalone fields, never mentions, inline code spans, wikilinks, HTML
+// comments, or Markdown links (including nested brackets in link labels).
+const ASSIGNMENT_FIELD = /^\[(assignee|assigned-by)::[ \t]*@([a-z0-9][a-z0-9_-]{0,38})\](?=[ \t]|$)/i;
+const TASK_ID = /<!-- cowiki-task:([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}) -->/i;
+const ISSUE = /(\x60+).*?\1|\[([^[\]\r\n]+)\]\((https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+\/issues\/[1-9]\d*)\)/gi;
+
+function matchCodeSpan(source: string, start: number): number {
+  if (source[start] !== '`') return -1;
+  let ticks = 0;
+  while (source[start + ticks] === '`') ticks += 1;
+  let index = start + ticks;
+  while (index < source.length) {
+    if (source[index] === '`') {
+      let run = 0;
+      while (source[index + run] === '`') run += 1;
+      if (run === ticks) return index + run;
+      index += run;
+    } else {
+      index += 1;
+    }
+  }
+  return -1;
+}
+
+function matchWikilink(source: string, start: number): number {
+  if (source[start] !== '[' || source[start + 1] !== '[') return -1;
+  let depth = 0;
+  for (let index = start + 2; index < source.length; index += 1) {
+    const ch = source[index];
+    if (ch === '\\' && index + 1 < source.length) {
+      index += 1;
+      continue;
+    }
+    if (ch === '[') {
+      depth += 1;
+    } else if (ch === ']') {
+      if (depth > 0) depth -= 1;
+      else if (source[index + 1] === ']') return index + 2;
+    }
+  }
+  return -1;
+}
+
+function matchLinkDestination(source: string, start: number): number {
+  if (source[start] !== '(') return -1;
+  let index = start + 1;
+  while (index < source.length && (source[index] === ' ' || source[index] === '\t')) index += 1;
+  if (source[index] === '<') {
+    index += 1;
+    while (index < source.length && source[index] !== '>') {
+      if (source[index] === '\\' && index + 1 < source.length) index += 2;
+      else if (source[index] === '<') return -1;
+      else index += 1;
+    }
+    if (source[index] !== '>') return -1;
+    index += 1;
+  }
+  let depth = 1;
+  let quote: '"' | "'" | null = null;
+  for (; index < source.length; index += 1) {
+    const ch = source[index];
+    if (ch === '\\' && index + 1 < source.length) {
+      index += 1;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && (source[index - 1] === ' ' || source[index - 1] === '\t')) {
+      quote = ch;
+    } else if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return -1;
+}
+
+function matchReferenceLabel(source: string, start: number): number {
+  if (source[start] !== '[') return -1;
+  for (let index = start + 1; index < source.length; index += 1) {
+    const ch = source[index];
+    if (ch === '\\' && index + 1 < source.length) {
+      index += 1;
+      continue;
+    }
+    if (ch === '[') return -1;
+    if (ch === ']') return index + 1;
+  }
+  return -1;
+}
+
+function matchMarkdownLink(source: string, start: number): number {
+  if (source[start] !== '[') return -1;
+  let depth = 1;
+  let index = start + 1;
+  while (index < source.length && depth > 0) {
+    const ch = source[index];
+    if (ch === '\\' && index + 1 < source.length) {
+      index += 2;
+      continue;
+    }
+    if (ch === '`') {
+      const codeEnd = matchCodeSpan(source, index);
+      if (codeEnd > 0) {
+        index = codeEnd;
+        continue;
+      }
+      while (source[index] === '`') index += 1;
+      continue;
+    }
+    if (ch === '[') depth += 1;
+    else if (ch === ']') depth -= 1;
+    index += 1;
+  }
+  if (depth !== 0) return -1;
+  const inlineEnd = matchLinkDestination(source, index);
+  if (inlineEnd > 0) return inlineEnd;
+  return matchReferenceLabel(source, index);
+}
+
+function issueLink(text: string) {
+  for (const match of text.matchAll(ISSUE)) {
+    if (match[1] || text[match.index - 1] === '!' || text[match.index - 1] === '\\') continue;
+    const [, , label, url] = match;
+    const title = text.slice(0, match.index) + (/^#\d+$/.test(label) ? '' : label) + text.slice(match.index + match[0].length);
+    return { title, issueUrl: url };
+  }
+  return { title: text, issueUrl: null };
+}
+
+function assignmentFields(source: string) {
+  let assignee: string | null = null;
+  let assignedBy: string | null = null;
+  let body = '';
+  let index = 0;
+
+  while (index < source.length) {
+    const ch = source[index];
+    if (ch === '\\' && index + 1 < source.length) {
+      body += source.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (ch === '`') {
+      const codeEnd = matchCodeSpan(source, index);
+      if (codeEnd > 0) {
+        body += source.slice(index, codeEnd);
+        index = codeEnd;
+      } else {
+        let runEnd = index;
+        while (source[runEnd] === '`') runEnd += 1;
+        body += source.slice(index, runEnd);
+        index = runEnd;
+      }
+      continue;
+    }
+    if (source.startsWith('<!--', index)) {
+      const commentEnd = source.indexOf('-->', index + 4);
+      if (commentEnd >= 0) {
+        body += source.slice(index, commentEnd + 3);
+        index = commentEnd + 3;
+        continue;
+      }
+    }
+    if (ch === '[') {
+      const wikiEnd = matchWikilink(source, index);
+      if (wikiEnd > 0) {
+        body += source.slice(index, wikiEnd);
+        index = wikiEnd;
+        continue;
+      }
+      const linkEnd = matchMarkdownLink(source, index);
+      if (linkEnd > 0) {
+        body += source.slice(index, linkEnd);
+        index = linkEnd;
+        continue;
+      }
+      const precededByBoundary = index === 0 || source[index - 1] === ' ' || source[index - 1] === '\t';
+      if (precededByBoundary) {
+        const match = ASSIGNMENT_FIELD.exec(source.slice(index));
+        if (match) {
+          if (
+            index > 0
+            && (source[index - 1] === ' ' || source[index - 1] === '\t')
+            && (body.endsWith(' ') || body.endsWith('\t'))
+          ) {
+            body = body.slice(0, -1);
+          }
+          if (match[1].toLowerCase() === 'assignee') assignee = taskHandle(match[2]);
+          else assignedBy = taskHandle(match[2]);
+          index += match[0].length;
+          continue;
+        }
+      }
+    }
+    body += ch;
+    index += 1;
+  }
+
+  return { assignee, assignedBy, body, taskId: TASK_ID.exec(body)?.[1] ?? null };
+}
 
 function emojiDate(text: string, emoji: string): string | null {
   const match = new RegExp(`${emoji}\\uFE0F?\\s*${DATE}`, 'u').exec(text);
@@ -121,11 +348,18 @@ export function parseTaskLine(line: string): Omit<TaskItem, 'path' | 'line' | 'j
   const logseqPriority = syntax === 'logseq' ? /\[#([ABC])\]/.exec(rest)?.[1] : undefined;
   const priority = PRIORITIES.find(([, emoji]) => rest.includes(emoji))?.[0]
     ?? (logseqPriority ? LOGSEQ_PRIORITIES[logseqPriority] : null);
-  const tags = [...rest.matchAll(TAG)].map((match) => match[2]);
-  const text = stripMetadata(syntax === 'logseq' ? rest.replace(/\[#[ABC]\]\s*/, '') : rest);
+  const { taskId, assignee, assignedBy, body } = assignmentFields(rest);
+  const { title, issueUrl } = issueLink(body.replace(TASK_ID, ''));
+  const tags = [...title.matchAll(TAG)].map((match) => match[2]);
+  const text = stripMetadata(syntax === 'logseq' ? title.replace(/\[#[ABC]\]\s*/, '') : title)
+    || (issueUrl ? '#' + issueUrl.split('/').pop() : '');
   if (!text && syntax === 'checkbox' && status === 'todo') return null;
   return {
     raw: line,
+    taskId,
+    assignee,
+    assignedBy,
+    issueUrl,
     text,
     status,
     syntax,
@@ -242,6 +476,21 @@ function editTaskLine(content: string, task: Pick<TaskItem, 'line' | 'raw'>, edi
 
 export type BoardStatus = 'todo' | 'doing' | 'done';
 
+function assignLine(line: string, assignee: string | null, actor: string | null): string {
+  const { body, taskId } = assignmentFields(line);
+  if (assignee === null) return body;
+  const to = taskHandle(assignee);
+  const by = taskHandle(actor);
+  if (!to || !by) throw new Error('Invalid task handle.');
+  const metadata = ' [assignee:: @' + to + '] [assigned-by:: @' + by + ']';
+  const id = taskId ? '' : ' <!-- cowiki-task:' + crypto.randomUUID() + ' -->';
+  return body.replace(/(?:[ \t]+\^[\w-]+)?[ \t]*$/, suffix => metadata + id + suffix);
+}
+
+export function applyTaskAssignment(content: string, task: TaskItem, assignee: string | null, actor: string | null): string {
+  return editTaskLine(content, task, line => assignLine(line, assignee, actor));
+}
+
 /**
  * The line with its status set: Obsidian Tasks' `[/]` for in progress and a
  * `✅ YYYY-MM-DD` stamp when done; Logseq lines change only their TODO / DOING /
@@ -314,10 +563,11 @@ export function weekBoard(tasks: TaskItem[], first: string, last: string): WeekB
 }
 
 /** Markdown for a new task, using Obsidian Tasks' due-date marker. */
-export function newTaskLine(text: string, due: string | null = null): string {
+export function newTaskLine(text: string, due: string | null = null, assignee: string | null = null, actor: string | null = null): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) throw new Error('Task text is empty.');
-  return `- [ ] ${clean}${due ? ` 📅 ${due}` : ''}`;
+  const line = `- [ ] ${clean}${due ? ` 📅 ${due}` : ''}`;
+  return assignee === null ? line : assignLine(line, assignee, actor);
 }
 
 /**
@@ -437,7 +687,7 @@ export function tabBoard(
   };
 }
 
-/** Stable identity of a task across reloads (path + original line text). */
-export function taskKey(task: Pick<TaskItem, 'path' | 'line' | 'raw'>): string {
-  return `${task.path}\u0000${task.line}\u0000${task.raw}`;
+/** A pasted copy can share a portable ID. Always disambiguate the UI row. */
+export function taskKey(task: Pick<TaskItem, 'path' | 'line' | 'raw' | 'taskId'>): string {
+  return JSON.stringify([task.path, task.line, task.taskId ?? task.raw]);
 }
