@@ -317,7 +317,7 @@ export const ZH_CN = {
   'Space bar': '空格',
   'Reviews per day': '每日复习上限',
   'Collecting cards…': '正在收集闪卡…',
-  'No cards yet. Tag a list item with #card to make one.': '暂无闪卡。在列表项中添加 #card 即可创建。',
+  'No cards yet. Tag a list item with #card (or use {{cloze …}} or #flashcards with Question :: Answer) to make one.': '暂无闪卡。在列表项中添加 #card、使用 {{cloze …}}，或在含 #flashcards 的页面里写「问题 :: 答案」即可创建。',
   '{count} left': '剩余 {count} 张',
   'Review {count}': '第 {count} 次复习',
   'Session progress': '学习进度',

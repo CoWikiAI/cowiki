@@ -173,6 +173,56 @@ export const editorTheme = EditorView.theme({
     margin: 'calc((var(--doc-line) * 1em - 15px) / 2) 7px 0 2px',
     cursor: 'pointer',
   },
+  '.cm-lp-checkbox[data-task-state="doing"]': {
+    borderColor: C.accent,
+    background: `linear-gradient(135deg, ${C.accentSoft} 50%, transparent 50%)`,
+  },
+  '.cm-lp-checkbox[data-task-state="cancelled"]': {
+    opacity: '0.55',
+  },
+  '.cm-lp-task-cancelled': {
+    textDecoration: 'line-through',
+    color: C.muted,
+  },
+  '.cm-lp-raw-mark': {
+    color: C.muted,
+  },
+  '.cm-lp-mark-dim': {
+    color: C.faint,
+  },
+  '.cm-lp-comment': {
+    color: C.faint,
+    fontStyle: 'italic',
+  },
+  '.cm-lp-highlight': {
+    backgroundColor: 'var(--color-amber-soft)',
+    color: 'var(--color-amber-ink)',
+    borderRadius: '3px',
+    padding: '0 2px',
+  },
+  '.cm-lp-cloze': {
+    backgroundColor: C.accentSoft,
+    color: 'var(--color-accent-ink)',
+    borderBottom: `1.5px dashed ${C.accent}`,
+    borderRadius: '3px',
+    padding: '0 3px',
+  },
+  '.cm-lp-tag': {
+    backgroundColor: 'var(--color-tag)',
+    color: C.ink2,
+    borderRadius: '4px',
+    padding: '0 5px',
+    fontSize: '0.88em',
+  },
+  '.cm-lp-card-tag': {
+    backgroundColor: C.accentSoft,
+    color: 'var(--color-accent-ink)',
+    borderRadius: '4px',
+    padding: '0 5px',
+    fontSize: '0.88em',
+    fontWeight: '500',
+    textDecoration: 'none',
+  },
   '.cm-lp-image': {
     maxWidth: '100%', maxHeight: '480px',
     borderRadius: '6px', display: 'block', margin: '0.4rem 0',

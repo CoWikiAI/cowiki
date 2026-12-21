@@ -128,20 +128,21 @@ An agent can link an existing issue with an ordinary Markdown link on the task l
 - What does the borrow checker enforce? #card #Rust/ownership
   - Ownership and borrowing rules
 - The {{cloze mitochondria}} makes energy for the cell #card #Biology
+
+#flashcards/Japanese
+食べる :: to eat
 ```
 
-- **A card** is a bullet tagged `#card` (or `[[card]]`); its indented
-  children are the answer. `{{cloze text}}` hides `text` on the question.
-- **Decks** (as in Anki): the card's own tags besides `#card`
-  (`#Rust/ownership` is a sub-deck of `Rust`), else the page's tags, else the
+- **Logseq-style cards**: a list item tagged `#card` (or `#card/Deck`, `#flashcard`, `[[card]]`), or containing `{{cloze text}}`; its indented children (list items or plain indented text) are the answer.
+- **Obsidian Spaced Repetition cards**: inside a page or section tagged `#flashcards` (or `#flashcards/Deck`), write `Question :: Answer` (or `:::` for bidirectional), or put `?` / `??` on its own line between question and answer.
+- **Decks** (as in Anki): the card's own tags besides `#card`/`#flashcards`
+  (`#Rust/ownership` or `#card/Rust/ownership` is a sub-deck of `Rust`), else the page's tags, else the
   page's folder, else *Unsorted*. A card with two tags is in both decks.
   Tags are not part of the question, so tagging a card keeps its history.
 - **Scheduling** follows Logseq's SM-5. Review history is personal: it is
   kept on each device, outside the Space, so reviewing never edits a note.
 
-Differs from Logseq: decks (Logseq has none; it filters by tag). Differs from
-Obsidian's Spaced Repetition plugin: no `Question::Answer` or `?` separator
-syntax yet (⏳).
+Differs from Logseq: decks (Logseq has none; it filters by tag) and Obsidian `::` / `?` cards are also supported.
 
 ## Journals
 

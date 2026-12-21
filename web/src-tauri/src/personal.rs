@@ -123,13 +123,34 @@ pub fn task_sources(root: &Path) -> Result<Vec<TaskSource>, String> {
     markdown_sources(root, |content| content.lines().any(is_task_candidate))
 }
 
-/// Pages that can hold flashcards: Logseq `#card` / `[[card]]` blocks. The
-/// front end parses the cards; review history is kept outside the Space.
+fn has_frontmatter_flashcards_tag(lower: &str) -> bool {
+    let mut lines = lower.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return false;
+    }
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            break;
+        }
+        if trimmed.contains("flashcard") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Pages that can hold flashcards: Logseq `#card` / `[[card]]` / `{{cloze ...}}`
+/// blocks and Obsidian Spaced Repetition `#flashcards` notes. The front end
+/// parses the cards; review history is kept outside the Space.
 pub fn card_sources(root: &Path) -> Result<Vec<TaskSource>, String> {
     markdown_sources(root, |content| {
-        // Logseq cards: bullets tagged #card or [[card]].
         let lower = content.to_lowercase();
-        lower.contains("#card") || lower.contains("[[card]]")
+        lower.contains("#card")
+            || lower.contains("[[card]]")
+            || lower.contains("#flashcard")
+            || lower.contains("{{cloze")
+            || has_frontmatter_flashcards_tag(&lower)
     })
 }
 
@@ -505,13 +526,18 @@ mod tests {
         std::fs::write(space.path().join("Deck.md"), "#flashcards\nQ :: A\n").unwrap();
         std::fs::write(space.path().join("Logseq.md"), "- What? #card\n  - This\n").unwrap();
         std::fs::write(space.path().join("Ref.md"), "- Why? [[card]]\n").unwrap();
+        std::fs::write(
+            space.path().join("Cloze.md"),
+            "- Rust has {{cloze zero-cost}} abstractions\n",
+        )
+        .unwrap();
         std::fs::write(space.path().join("Plain.md"), "key:: value\n").unwrap();
         let paths = card_sources(space.path())
             .unwrap()
             .into_iter()
             .map(|source| source.path)
             .collect::<Vec<_>>();
-        assert_eq!(paths, vec!["Logseq.md", "Ref.md"]);
+        assert_eq!(paths, vec!["Cloze.md", "Deck.md", "Logseq.md", "Ref.md"]);
 
         let metadata = tempfile::tempdir().unwrap();
         assert_eq!(read_review_state(metadata.path(), "space-1").unwrap(), None);
