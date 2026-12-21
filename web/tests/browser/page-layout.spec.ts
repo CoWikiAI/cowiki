@@ -214,3 +214,47 @@ test('a journal day is written in place without moving', async ({ page }) => {
   }
   await page.screenshot({ path: test.info().outputPath('journals-edit.png') });
 });
+
+test('blank-line caret matches typing height and does not jump on the first keystroke', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await setup(page, '## Plan\n\n## Notes\n\n## Review\n');
+  await page.goto(origin + '/personal/Doc');
+  await page.locator('article').getByText('Review').click();
+  await expect(page.locator('.cm-content')).toBeVisible();
+
+  const measure = () => page.evaluate(() => {
+    const lines = Array.from(document.querySelectorAll('.cm-line'));
+    const review = lines.find((line) => line.textContent?.includes('Review'))!.getBoundingClientRect();
+    const notes = lines.find((line) => line.textContent?.includes('Notes'))!.getBoundingClientRect();
+    const cursor = document.querySelector('.cm-cursor-primary')!.getBoundingClientRect();
+    return {
+      gapFromReview: cursor.top - review.bottom,
+      cursorTop: cursor.top,
+      cursorLeft: cursor.left,
+      cursorHeight: cursor.height,
+      notesTop: notes.top,
+      reviewBottom: review.bottom,
+    };
+  });
+
+  // Move caret onto the trailing empty line right below `## Review` and wait for drawSelection() to paint it.
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(async () => (await measure()).gapFromReview).toBeGreaterThan(0);
+  const before = await measure();
+
+  await page.keyboard.type('asdf');
+  await expect(page.locator('.cm-line').nth(5)).toHaveText('asdf');
+  await expect.poll(async () => (await measure()).cursorLeft).toBeGreaterThan(before.cursorLeft + 10);
+  const after = await measure();
+
+  expect(Math.abs(after.cursorHeight - before.cursorHeight), 'caret height jumped on first keystroke').toBeLessThan(1);
+  expect(Math.abs(after.gapFromReview - before.gapFromReview), 'caret moved vertically on first keystroke').toBeLessThan(1);
+
+  // A blank line between two blocks also draws a full-height body caret without shifting the heading below.
+  const notesBefore = after.notesTop;
+  await page.locator('.cm-line').nth(1).click();
+  await expect.poll(async () => (await measure()).cursorTop).toBeLessThan(notesBefore);
+  const mid = await measure();
+  expect(Math.abs(mid.cursorHeight - after.cursorHeight), 'middle blank-line caret shrank').toBeLessThan(1);
+  expect(Math.abs(mid.notesTop - notesBefore), 'clicking blank line shifted heading below').toBeLessThan(1);
+});
