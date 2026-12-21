@@ -21,8 +21,22 @@ export function listSpaces(): Promise<Workspace[]> {
   return invoke('local_list_spaces');
 }
 
-export function addSpace(name: string, slug: string, localPath: string, createDirectory = false): Promise<Workspace> {
-  return invoke('local_add_space', { name, slug, localPath, createDirectory });
+export function addSpace(
+  name: string,
+  slug: string,
+  localPath: string,
+  createDirectory = false,
+  icon?: string | null,
+): Promise<Workspace> {
+  return invoke('local_add_space', { name, slug, localPath, createDirectory, icon: icon || null });
+}
+
+export function renameSpace(spaceSlug: string, name: string, icon?: string | null): Promise<Workspace> {
+  return invoke('local_rename_space', { spaceSlug, name, icon: icon || null });
+}
+
+export function removeSpace(spaceSlug: string): Promise<void> {
+  return invoke('local_remove_space', { spaceSlug });
 }
 
 export function listPages(spaceSlug: string): Promise<PageMeta[]> {

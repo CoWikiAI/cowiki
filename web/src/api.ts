@@ -137,6 +137,8 @@ export interface Workspace {
   visibility: string;
   /** Present only for local desktop Spaces. Never returned by the cloud API. */
   localPath?: string;
+  /** Optional emoji avatar for local Spaces. */
+  icon?: string | null;
 }
 
 export interface Checkpoint {
@@ -209,10 +211,11 @@ export async function createWorkspace(
   visibility = 'private',
   localPath?: string,
   createDirectory = false,
+  icon?: string | null,
 ): Promise<Workspace> {
   if (isDesktopClient()) {
     if (!localPath) throw new Error('Choose a local folder before creating a Space.');
-    return localApi.addSpace(name, slug, localPath, createDirectory);
+    return localApi.addSpace(name, slug, localPath, createDirectory, icon);
   }
   const res = await fetch(`${BASE}/workspaces`, {
     method: 'POST',
@@ -247,7 +250,8 @@ export async function joinWorkspace(slug: string): Promise<Workspace> {
   return res.json();
 }
 
-export async function renameWorkspace(slug: string, name: string): Promise<Workspace> {
+export async function renameWorkspace(slug: string, name: string, icon?: string | null): Promise<Workspace> {
+  if (isDesktopClient()) return localApi.renameSpace(slug, name, icon);
   const res = await fetch(`${BASE}/workspaces/${slug}/rename`, {
     method: 'POST',
     headers: h({ 'Content-Type': 'application/json' }),
@@ -342,6 +346,7 @@ export async function changeMemberRole(workspaceSlug: string, userId: string, ro
 }
 
 export async function deleteWorkspace(workspaceSlug: string) {
+  if (isDesktopClient()) return localApi.removeSpace(workspaceSlug);
   const res = await fetch(`${BASE}/workspaces/${workspaceSlug}`, {
     method: 'DELETE',
     headers: h(),

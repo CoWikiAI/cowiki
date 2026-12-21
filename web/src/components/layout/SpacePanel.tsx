@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/I18nContext';
 import type { ModuleId } from '@/lib/space-features';
 import type { PluginAction } from '@/plugins/host';
+import { spaceAvatarGlyph } from '@/lib/space-avatar';
 
 /** 'home' is the Space's start page; 'wiki' means a page or Source is open. */
 export type NavTab = 'home' | 'journals' | 'wiki' | 'tasks' | 'flashcards' | 'reviews' | 'members' | 'history' | 'links' | `plugin:${string}`;
@@ -45,6 +46,9 @@ interface SpacePanelProps {
   onShowIngest: () => void;
   /** Open Settings on this Space's group (the gear at the foot of the sidebar). */
   onSettings?: () => void;
+  onRenameSpace?: () => void;
+  onRemoveSpace?: () => void;
+  removeSpaceLabel?: string;
   onCollapse: () => void;
   /** Cloud main uses the same panel and tree without local mutation controls. */
   readOnly?: boolean;
@@ -81,6 +85,9 @@ export function SpacePanel({
   modules = [],
   pluginActions = [],
   onPluginAction,
+  onRenameSpace,
+  onRemoveSpace,
+  removeSpaceLabel = 'Remove Space',
   onCollapse,
   readOnly = false,
   showHistory = true,
@@ -141,9 +148,41 @@ export function SpacePanel({
         height: APP_HEADER_HEIGHT, minHeight: APP_HEADER_HEIGHT, userSelect: 'none',
       }}>
         <h2 data-space-title className="m-0 flex h-8 min-w-0 flex-1 items-center gap-2 px-1.5" title={workspace.name}>
-          <SpaceTile name={workspace.name} color={spaceColor} />
+          <SpaceTile name={workspace.name} color={spaceColor} icon={workspace.icon} />
           <span className="min-w-0 truncate text-body font-semibold text-text">{workspace.name}</span>
         </h2>
+        {!readOnly && (onRenameSpace || onRemoveSpace) && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={t('Space actions')}
+                title={t('Space actions')}
+                style={{
+                  width: 28, height: 28, padding: 0, border: 'none', borderRadius: 6,
+                  background: 'transparent', color: C.faint, cursor: 'pointer', flexShrink: 0,
+                  display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                }}
+                onMouseEnter={(event) => { event.currentTarget.style.background = C.rail; event.currentTarget.style.color = C.ink2; }}
+                onMouseLeave={(event) => { event.currentTarget.style.background = 'transparent'; event.currentTarget.style.color = C.faint; }}
+              >
+                <MoreHorizontal size={16} />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-44">
+              {onRenameSpace && (
+                <DropdownMenuItem onClick={onRenameSpace}>
+                  <Pencil size={14} className="mr-2" /> {t('Rename')}
+                </DropdownMenuItem>
+              )}
+              {onRemoveSpace && (
+                <DropdownMenuItem onClick={onRemoveSpace} className="text-red focus:text-red">
+                  <Trash2 size={14} className="mr-2" /> {tl(removeSpaceLabel)}
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         <CollapseButton onClick={onCollapse} />
       </div>
 
@@ -554,13 +593,19 @@ const panelStyle: React.CSSProperties = {
   overflowY: 'auto',
 };
 
-function SpaceTile({ name, color }: { name: string; color: string }) {
+function SpaceTile({ name, color, icon }: { name: string; color: string; icon?: string | null }) {
+  const glyph = spaceAvatarGlyph(name, icon);
   return (
-    <span aria-hidden style={{
-      width: 22, height: 22, borderRadius: 6, background: color, color: C.onAccent, flexShrink: 0,
-      display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700,
-    }}>
-      {name[0]?.toUpperCase()}
+    <span aria-hidden style={glyph.isEmoji
+      ? {
+          width: 22, height: 22, borderRadius: 6, background: C.panel, border: `1px solid ${C.line}`, flexShrink: 0,
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, lineHeight: 1,
+        }
+      : {
+          width: 22, height: 22, borderRadius: 6, background: color, color: C.onAccent, flexShrink: 0,
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700,
+        }}>
+      {glyph.text}
     </span>
   );
 }

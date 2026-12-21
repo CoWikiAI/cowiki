@@ -46,6 +46,7 @@ struct GateState {
     next_lease: u64,
     starts: HashMap<u64, ExecutionScope>,
     closing: HashSet<(String, String)>,
+    closing_spaces: HashSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -67,6 +68,12 @@ pub struct CloseLease {
     key: (String, String),
 }
 
+/// Held while a Space is being removed from the local registry.
+pub struct SpaceCloseLease {
+    gate: AgentExecutionGate,
+    space_slug: String,
+}
+
 impl AgentExecutionGate {
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, GateState>, String> {
         self.state
@@ -76,6 +83,9 @@ impl AgentExecutionGate {
 
     pub fn reserve_start(&self, scope: ExecutionScope) -> Result<StartLease, String> {
         let mut state = self.lock()?;
+        if state.closing_spaces.contains(&scope.space_slug) {
+            return Err("Space is being removed; an Agent cannot start".to_string());
+        }
         let blocked = match scope.change_id.as_deref() {
             Some(change_id) => state
                 .closing
@@ -105,6 +115,9 @@ impl AgentExecutionGate {
 
     pub fn begin_close(&self, space_slug: &str, change_id: &str) -> Result<CloseLease, String> {
         let mut state = self.lock()?;
+        if state.closing_spaces.contains(space_slug) {
+            return Err("Space is being removed".to_string());
+        }
         if let Some(scope) = state
             .starts
             .values()
@@ -125,6 +138,38 @@ impl AgentExecutionGate {
         Ok(CloseLease {
             gate: self.clone(),
             key,
+        })
+    }
+
+    pub fn begin_space_close(&self, space_slug: &str) -> Result<SpaceCloseLease, String> {
+        let mut state = self.lock()?;
+        if let Some(scope) = state
+            .starts
+            .values()
+            .find(|scope| scope.space_slug == space_slug)
+        {
+            return Err(if scope.change_id.is_none() {
+                "Stop the active Live Agent before removing this Space.".to_string()
+            } else {
+                "Stop the active background Agent before removing this Space.".to_string()
+            });
+        }
+        if state
+            .closing
+            .iter()
+            .any(|(closing_space, _)| closing_space == space_slug)
+        {
+            return Err(
+                "Wait for the active Agent Change close to finish before removing this Space."
+                    .to_string(),
+            );
+        }
+        if !state.closing_spaces.insert(space_slug.to_string()) {
+            return Err("Space is already being removed".to_string());
+        }
+        Ok(SpaceCloseLease {
+            gate: self.clone(),
+            space_slug: space_slug.to_string(),
         })
     }
 
@@ -150,11 +195,28 @@ impl Drop for CloseLease {
     }
 }
 
+impl Drop for SpaceCloseLease {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.gate.state.lock() {
+            state.closing_spaces.remove(&self.space_slug);
+        }
+    }
+}
+
 impl fmt::Debug for StartLease {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("StartLease")
             .field("scope", &self.scope)
+            .finish()
+    }
+}
+
+impl fmt::Debug for SpaceCloseLease {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SpaceCloseLease")
+            .field("space_slug", &self.space_slug)
             .finish()
     }
 }
@@ -237,5 +299,38 @@ mod tests {
                 "start and close both succeeded"
             );
         }
+    }
+
+    #[test]
+    fn space_close_blocks_active_agents_and_concurrent_starts() {
+        let gate = AgentExecutionGate::default();
+        let live = gate.reserve_start(ExecutionScope::live("space-a")).unwrap();
+        assert!(gate
+            .begin_space_close("space-a")
+            .unwrap_err()
+            .contains("Live Agent"));
+        drop(live);
+
+        let background = gate
+            .reserve_start(ExecutionScope::background("space-a", "change-1"))
+            .unwrap();
+        assert!(gate
+            .begin_space_close("space-a")
+            .unwrap_err()
+            .contains("background Agent"));
+        drop(background);
+
+        let closing_space = gate.begin_space_close("space-a").unwrap();
+        assert!(gate
+            .reserve_start(ExecutionScope::live("space-a"))
+            .unwrap_err()
+            .contains("being removed"));
+        assert!(gate
+            .reserve_start(ExecutionScope::background("space-a", "change-1"))
+            .unwrap_err()
+            .contains("being removed"));
+        assert!(gate.reserve_start(ExecutionScope::live("space-b")).is_ok());
+        drop(closing_space);
+        assert!(gate.reserve_start(ExecutionScope::live("space-a")).is_ok());
     }
 }

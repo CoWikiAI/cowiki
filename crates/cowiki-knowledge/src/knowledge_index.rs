@@ -462,6 +462,25 @@ pub fn rebuild_space_with_embedder(
     transaction.commit().map_err(|e| e.to_string())
 }
 
+pub fn remove_space(connection: &Connection, space_id: &str) -> Result<(), String> {
+    connection
+        .execute("DELETE FROM unit_links WHERE space_id = ?1", [space_id])
+        .map_err(|e| e.to_string())?;
+    connection
+        .execute(
+            "DELETE FROM knowledge_units WHERE space_id = ?1",
+            [space_id],
+        )
+        .map_err(|e| e.to_string())?;
+    connection
+        .execute("DELETE FROM page_links WHERE space_id = ?1", [space_id])
+        .map_err(|e| e.to_string())?;
+    connection
+        .execute("DELETE FROM indexed_pages WHERE space_id = ?1", [space_id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Reconcile the derived index with files on disk without re-reading pages
 /// whose modification timestamp has not changed. This is used before search
 /// so edits made directly by Codex, Claude Code, or another editor appear in
