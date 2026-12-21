@@ -1152,10 +1152,12 @@ fn prepare_probe_command(command: &mut Command) {
         .stderr(Stdio::piped());
 }
 
+type PipeDrainHandle = std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>;
+
 fn spawn_pipe_drain<R: Read + Send + 'static>(
     reader: Option<R>,
     max_bytes: usize,
-) -> Option<std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>> {
+) -> Option<PipeDrainHandle> {
     let mut reader = reader?;
     Some(std::thread::spawn(move || {
         let mut output = Vec::new();
@@ -1180,9 +1182,7 @@ fn spawn_pipe_drain<R: Read + Send + 'static>(
     }))
 }
 
-fn finish_pipe_drain(
-    handle: Option<std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>>,
-) -> Result<Vec<u8>, String> {
+fn finish_pipe_drain(handle: Option<PipeDrainHandle>) -> Result<Vec<u8>, String> {
     match handle {
         None => Ok(Vec::new()),
         Some(handle) => {
