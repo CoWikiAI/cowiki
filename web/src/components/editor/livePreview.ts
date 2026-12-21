@@ -274,6 +274,12 @@ class TableWidget extends WidgetType {
 const hide = Decoration.replace({});
 const LIST = new Set(['BulletList', 'OrderedList']);
 const NO_GAPS = new Set(['FencedCode', 'CodeBlock', 'Frontmatter', 'Table', 'HTMLBlock']);
+/** Blocks after which plain text on the next line starts a new tight block. */
+const BLOCK_ENDS_BEFORE_TEXT = new Set([
+  'ATXHeading1', 'ATXHeading2', 'ATXHeading3', 'ATXHeading4', 'ATXHeading5', 'ATXHeading6',
+  'SetextHeading1', 'SetextHeading2', 'HorizontalRule',
+  'FencedCode', 'CodeBlock', 'Frontmatter', 'Table', 'HTMLBlock',
+]);
 
 interface Built {
   decorations: DecorationSet;
@@ -358,8 +364,28 @@ function buildDecorations(view: EditorView): Built {
       const text = line.text;
       const indent = /^\s*/.exec(text)![0].length;
       const at = tree.resolveInner(line.from + indent, 1);
-      if (/^\s*$/.test(text) || (/^\s*(>\s*)+$/.test(text) && inside(at, new Set(['Blockquote'])))) {
-        if (!inside(at, NO_GAPS)) lineDeco(line.from, 'cm-lp-blank');
+      const isEmptyLine = /^\s*$/.test(text);
+      const isBlankQuote = !isEmptyLine && /^\s*(>\s*)+$/.test(text) && inside(at, new Set(['Blockquote']));
+      if (isEmptyLine || isBlankQuote) {
+        if (!inside(at, NO_GAPS)) {
+          // When an active typing caret sits on the trailing empty line at the
+          // end of the document, give it full body line-height (and the tight
+          // block gap when immediately under a heading, rule, fence, or table)
+          // so the caret matches normal text height and doesn't jump on the
+          // first keystroke. Keep it compact when the caret is elsewhere so
+          // stacked journal days don't shift when opened for editing.
+          const caretOnTrailingEmpty = isEmptyLine
+            && line.number === doc.lines
+            && state.selection.ranges.some((r) => r.empty && r.from >= line.from && r.to <= line.to);
+          if (caretOnTrailingEmpty) {
+            if (previous && BLOCK_ENDS_BEFORE_TEXT.has(previous.name)
+              && line.number === doc.lineAt(previous.to).number + 1) {
+              lineDeco(line.from, 'cm-lp-tight');
+            }
+          } else {
+            lineDeco(line.from, 'cm-lp-blank');
+          }
+        }
       } else if (!inside(at, NO_GAPS)) {
         let item: SyntaxNode | null = null;
         let depth = -1;

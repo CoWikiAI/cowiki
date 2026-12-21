@@ -49,13 +49,15 @@ export const editorTheme = EditorView.theme({
   // A blank line between blocks is the reader's gap between them; a block
   // written right under another gets the same gap above it. Locking height
   // keeps blank quote lines (which hold a hidden QuoteMark buffer) at exactly
-  // one --doc-gap across macOS CoreText and Linux FreeType/WebKitGTK.
-  '.cm-lp-blank': { lineHeight: 'var(--doc-gap)', height: 'var(--doc-gap)', fontSize: '8px' },
+  // one --doc-gap across macOS CoreText and Linux FreeType/WebKitGTK, while
+  // keeping body font-size so the caret matches normal text height.
+  '.cm-lp-blank': { lineHeight: 'var(--doc-gap)', height: 'var(--doc-gap)' },
   // CodeMirror's caret helpers beside hidden markup must not make a line taller:
   // at 1em + vertical-align: middle, a 40px heading or 12px blank quote line
   // expands past the font's line-height (notably in WebKit). Sitting on the
   // baseline at cap-height keeps coordsIn() accurate without pushing the line box.
   '.cm-widgetBuffer': { verticalAlign: 'baseline', height: '0.8em' },
+  '.cm-lp-blank .cm-widgetBuffer': { height: '6.4px' },
   // A rule is the reader's: 24px above and below a 1px line (blank lines give 12 each).
   '.cm-lp-rule': { lineHeight: '25px' },
   '.cm-lp-tight': { paddingTop: 'var(--doc-gap)' },
