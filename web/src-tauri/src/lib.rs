@@ -76,20 +76,13 @@ fn local_add_space(
     icon: Option<String>,
 ) -> Result<Space, String> {
     let _mutation = engine.lock_mutations()?;
-    let selected = PathBuf::from(local_path);
-    let folder = if create_directory {
-        if name.trim().is_empty() || name.contains(['/', '\\']) || matches!(name.trim(), "." | "..")
-        {
-            return Err("Space name cannot be used as a folder name".to_string());
-        }
-        let folder = selected.join(name.trim());
-        std::fs::create_dir(&folder)
-            .map_err(|error| format!("cannot create Space folder: {error}"))?;
-        folder
-    } else {
-        selected
-    };
-    engine.add_space_with_icon(&name, &slug, &folder, icon.as_deref())
+    engine.add_local_space(
+        &name,
+        &slug,
+        std::path::Path::new(&local_path),
+        create_directory,
+        icon.as_deref(),
+    )
 }
 
 #[tauri::command]

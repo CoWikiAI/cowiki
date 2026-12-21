@@ -25,6 +25,8 @@ async function openModulesSettings(page: Page) {
 const today = 'Daily/2026-11-01'; // local day at 02:30 UTC on November 2
 const unknownSettings = { version: 7, data: ['preserve'] };
 interface FixtureOptions {
+  beforeWrite?: () => Promise<void>;
+  onRemove?: (space: string) => void;
   beforeConfig?: (space: string) => Promise<void>;
   beforePage?: (space: string, slug: string) => Promise<void>;
   disabled?: boolean;
@@ -57,6 +59,7 @@ async function desktop(page: Page, options: FixtureOptions = {}) {
     const notes = args?.spaceSlug === 'work' ? otherFiles : files;
     switch (cmd) {
       case 'local_list_spaces': return options.secondSpace ? [space, work] : [space];
+      case 'local_remove_space': options.onRemove?.(args.spaceSlug); return;
       case 'local_list_pages': return Array.from(notes.keys(), meta);
       case 'local_get_page': {
         await options.beforePage?.(args.spaceSlug, args.pageSlug);
@@ -64,6 +67,7 @@ async function desktop(page: Page, options: FixtureOptions = {}) {
         return { ...meta(args.pageSlug), body: notes.get(args.pageSlug) };
       }
       case 'local_write_page':
+        await options.beforeWrite?.();
         if (args.createOnly && notes.has(args.pageSlug)) throw new Error('a page with this name already exists');
         if (args.expectedContent != null && args.expectedContent !== notes.get(args.pageSlug)) throw new Error('page changed');
         notes.set(args.pageSlug, args.content);
@@ -104,6 +108,64 @@ const todayEntry = (page: Page) => page.getByRole('region', { name: todayLabel }
 const emptyDay = (page: Page) => todayEntry(page).getByRole('button', { name: 'Write in this day' });
 
 const homeButton = (page: Page) => page.getByRole('button', { name: 'Home', exact: true });
+
+async function confirmSpaceRemoval(page: Page) {
+  await page.getByRole('button', { name: 'Space actions' }).click();
+  await page.getByRole('menuitem', { name: 'Remove Space' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove Space' }).click();
+}
+
+test('removal keeps a conflicted page open and waits for a successful save before switching Spaces', async ({ page }) => {
+  let conflict = true;
+  let savedAtRemoval = '';
+  const removed: string[] = [];
+  const state = await desktop(page, {
+    secondSpace: true,
+    beforeWrite: async () => { if (conflict) throw new Error('External edit'); },
+    onRemove: (slug) => {
+      removed.push(slug);
+      savedAtRemoval = state.files.get('Welcome') ?? '';
+    },
+  });
+  state.files.set('Welcome', '# Welcome\n\nEditable body.');
+  await page.goto(origin);
+  await page.getByText('Welcome', { exact: true }).first().click();
+  await page.getByText('Editable body.').click();
+  await expect(page.locator('.cm-content')).toBeVisible();
+  await page.keyboard.type('keep this draft');
+  await confirmSpaceRemoval(page);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.cm-content')).toContainText('keep this draft');
+  expect(removed).toEqual([]);
+  conflict = false;
+  await confirmSpaceRemoval(page);
+  await expect(page.locator('[data-space-title]')).toContainText('Work');
+  expect(removed).toEqual(['personal']);
+  expect(savedAtRemoval).toContain('keep this draft');
+});
+
+test('removing the last Space waits for inline journal edits on Home', async ({ page }) => {
+  const removed: string[] = [];
+  let conflict = false;
+  const state = await desktop(page, {
+    beforeWrite: async () => { if (conflict) throw new Error('Journal conflict'); },
+    onRemove: (slug) => { removed.push(slug); },
+  });
+  await page.goto(origin);
+  await emptyDay(page).click();
+  await expect(todayEntry(page).locator('.cm-content')).toBeVisible();
+  conflict = true;
+  await page.keyboard.type('draft journal');
+  await confirmSpaceRemoval(page);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(todayEntry(page).locator('.cm-content')).toContainText('draft journal');
+  expect(removed).toEqual([]);
+  conflict = false;
+  await confirmSpaceRemoval(page);
+  await expect(page.locator('[data-space-title]')).toHaveCount(0);
+  expect(removed).toEqual(['personal']);
+  expect(state.files.get(today)).toContain('draft journal');
+});
 
 test('a Space opens on Home with today to write in; Journals holds the earlier days', async ({ page }) => {
   const state = await desktop(page);

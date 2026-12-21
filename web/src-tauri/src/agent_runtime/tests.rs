@@ -899,6 +899,48 @@ fn sessions_are_bound_to_their_space_and_change() {
 }
 
 #[test]
+fn removed_sessions_are_hidden_even_when_another_space_reuses_the_slug() {
+    let mut harness = Harness::new("unused");
+    let session = harness.create(AgentKind::Codex, AgentMode::Live, None);
+    let engine = harness.engine.clone();
+    let notes = engine.find_space("notes").unwrap();
+    engine.remove_space(&notes.slug).unwrap();
+    assert!(harness.runtime.snapshot(&session).is_err());
+    let restored = engine
+        .add_space("Notes", "fresh-slug", &notes.local_path)
+        .unwrap();
+    assert_eq!(
+        harness.runtime.list_sessions(&restored.slug).unwrap()[0].session_id,
+        session
+    );
+    engine.remove_space(&restored.slug).unwrap();
+    let other = harness.root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let new = engine.add_space("Other", "notes", &other).unwrap();
+    assert_ne!(new.id, notes.id);
+    assert_eq!(new.slug, notes.slug);
+    assert!(harness.runtime.list_sessions(&new.slug).unwrap().is_empty());
+    harness.restart();
+    assert!(harness.runtime.list_sessions(&new.slug).unwrap().is_empty());
+    assert!(harness.runtime.snapshot(&session).is_err());
+    assert!(harness.runtime.send(&session, "do not run").is_err());
+    let restored = engine
+        .add_space("Notes", "fresh-slug", &notes.local_path)
+        .unwrap();
+    assert_eq!(restored.id, notes.id);
+    assert_ne!(restored.slug, new.slug);
+    harness.restart();
+    let snapshots = harness.runtime.list_sessions(&restored.slug).unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].session_id, session);
+    assert_eq!(
+        harness.runtime.snapshot(&session).unwrap().space_slug,
+        restored.slug
+    );
+    assert!(harness.runtime.list_sessions(&new.slug).unwrap().is_empty());
+}
+
+#[test]
 fn antigravity_acp_attaches_instructions_and_extracts_command_line_approvals() {
     let harness = Harness::new("antigravity");
     let id = harness.create(AgentKind::Antigravity, AgentMode::Live, None);

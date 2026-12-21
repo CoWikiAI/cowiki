@@ -227,6 +227,11 @@ export function MainLayout() {
   }, [auth]);
   const articleRef = useRef<HTMLElement>(null);
   const pageEditorRef = useRef<PageEditorHandle>(null);
+  const journalFlushes = useRef(new Set<() => Promise<boolean>>());
+  const registerJournalFlush = useCallback((flush: () => Promise<boolean>) => {
+    journalFlushes.current.add(flush);
+    return () => { journalFlushes.current.delete(flush); };
+  }, []);
   const pageRequestSeq = useRef(0);
   const sourceRequestSeq = useRef(0);
   const persistedPageBody = useRef<string | null>(null);
@@ -438,6 +443,7 @@ export function MainLayout() {
   const [showInviteDialog, setShowInviteDialog] = useState<Workspace | null>(null);
   const [showTransferDialog, setShowTransferDialog] = useState<Workspace | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<Workspace | null>(null);
+  const [removingSpace, setRemovingSpace] = useState(false);
 
   const userBranch = `user/${auth?.id}`;
   const cloudSession = useMemo(() => {
@@ -748,6 +754,10 @@ export function MainLayout() {
   const handleSelectWorkspace = async (ws: Workspace) => {
     if (activeWorkspace?.id === ws.id) return;
     if (editingPage && !(await flushBeforeLeave())) return;
+    openSpaceHome(ws);
+  };
+
+  const openSpaceHome = (ws: Workspace) => {
     pageRequestSeq.current += 1;
     sourceRequestSeq.current += 1;
     enterPluginSpace(ws);
@@ -1479,12 +1489,28 @@ export function MainLayout() {
   };
 
   const handleDeleteWorkspace = async () => {
-    if (!showDeleteConfirm) return;
+    if (!showDeleteConfirm || removingSpace) return;
     const target = showDeleteConfirm;
     const deletedSlug = target.slug;
     const isLocalSpace = desktop && !!target.localPath;
+    setRemovingSpace(true);
     try {
+      if (activeWorkspace?.id === target.id) {
+        // The editor writes by slug. Once unregistered even an unmount
+        // flush would fail, so keep the editor mounted on any save error.
+        const saved = await Promise.all(Array.from(journalFlushes.current, (flush) => flush()));
+        if (saved.includes(false) || !(await flushBeforeLeave())) {
+          setShowDeleteConfirm(null);
+          return;
+        }
+      }
       await deleteWorkspace(deletedSlug);
+      for (const [key, url] of assetUrls.current) {
+        if (key.startsWith(`${deletedSlug}\0`)) {
+          URL.revokeObjectURL(url);
+          assetUrls.current.delete(key);
+        }
+      }
       activeAgentChangeIdsRef.current.delete(deletedSlug);
       for (const key of [...closedAgentChangesRef.current]) {
         if (key.startsWith(`${deletedSlug}\0`)) closedAgentChangesRef.current.delete(key);
@@ -1504,9 +1530,8 @@ export function MainLayout() {
         return next;
       });
       if (activeWorkspace?.id === target.id) {
-        setEditingPage(false);
         if (remaining.length > 0) {
-          void handleSelectWorkspace(remaining[0]);
+          openSpaceHome(remaining[0]);
         } else {
           setActiveWorkspace(null);
           setActiveView(null);
@@ -1520,10 +1545,13 @@ export function MainLayout() {
         type: 'success',
       });
     } catch (error) {
+      setShowDeleteConfirm(null);
       setMessage({
-        text: error instanceof Error ? error.message : (isLocalSpace ? t('Failed to remove space') : t('Failed to delete workspace')),
+        text: error instanceof Error ? error.message : typeof error === 'string' ? error : (isLocalSpace ? t('Failed to remove space') : t('Failed to delete workspace')),
         type: 'error',
       });
+    } finally {
+      setRemovingSpace(false);
     }
   };
 
@@ -2401,6 +2429,7 @@ export function MainLayout() {
                     jumpTo={journalJump}
                     read={readJournal}
                     write={writeJournal}
+                    registerFlush={registerJournalFlush}
                     createToday={async () => (await ensureTodayEntry(activeWorkspace)).path}
                     onOpenPage={(path) => { void selectPage(activeWorkspace, conceptIdFromPath(path), path); }}
                     onWikilink={(target) => { void openWikilink(target); }}
@@ -2423,6 +2452,7 @@ export function MainLayout() {
                           today
                           read={readJournal}
                           write={writeJournal}
+                          registerFlush={registerJournalFlush}
                           createToday={async () => (await ensureTodayEntry(activeWorkspace)).path}
                           onOpenPage={(path) => { void selectPage(activeWorkspace, conceptIdFromPath(path), path); }}
                           onWikilink={(target) => { void openWikilink(target); }}
@@ -2626,7 +2656,7 @@ export function MainLayout() {
       />
 
       {/* Delete / remove workspace confirmation */}
-      <Dialog open={!!showDeleteConfirm} onOpenChange={(open) => !open && setShowDeleteConfirm(null)}>
+      <Dialog open={!!showDeleteConfirm} onOpenChange={(open) => !open && !removingSpace && setShowDeleteConfirm(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
@@ -2646,8 +2676,8 @@ export function MainLayout() {
               )}
             </p>
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setShowDeleteConfirm(null)}>{t('Cancel')}</Button>
-              <Button variant="destructive" onClick={handleDeleteWorkspace}>
+              <Button variant="outline" disabled={removingSpace} onClick={() => setShowDeleteConfirm(null)}>{t('Cancel')}</Button>
+              <Button variant="destructive" disabled={removingSpace} onClick={handleDeleteWorkspace}>
                 {desktop && showDeleteConfirm?.localPath ? t('Remove Space') : t('Delete Workspace')}
               </Button>
             </div>

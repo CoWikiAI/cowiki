@@ -33,6 +33,11 @@ test('space avatar uses explicit emoji icon when provided and keeps grapheme clu
   assert.equal(isEmojiGlyph('a'), false);
   assert.equal(normalizeSpaceIcon('  🚀  '), '🚀');
   assert.equal(normalizeSpaceIcon('   '), null);
+  const joined = '🧑🏿‍❤️‍💋‍🧑🏽';
+  assert.equal(normalizeSpaceIcon(joined), joined);
+  assert.equal(normalizeSpaceIcon('📚\n'), null);
+  assert.equal(normalizeSpaceIcon('📚' + '\u0301'.repeat(31)), null);
+  assert.equal(normalizeSpaceIcon('📚' + '\u0301'.repeat(30)), '📚' + '\u0301'.repeat(30));
 });
 
 test('space avatar falls back to leading emoji in name or uppercase initial', () => {

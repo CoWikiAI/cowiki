@@ -6,6 +6,8 @@ export const SPACE_EMOJI_PRESETS = [
 ] as const;
 
 const PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
+// Match the desktop IPC limit, measured after grapheme segmentation.
+const MAX_SPACE_ICON_BYTES = 64;
 
 export function firstGrapheme(value: string): string {
   const trimmed = value.trim();
@@ -19,9 +21,9 @@ export function firstGrapheme(value: string): string {
 }
 
 export function normalizeSpaceIcon(icon?: string | null): string | null {
-  if (!icon) return null;
+  if (!icon || /\p{Cc}/u.test(icon)) return null;
   const glyph = firstGrapheme(icon);
-  return glyph || null;
+  return glyph && new TextEncoder().encode(glyph).length <= MAX_SPACE_ICON_BYTES ? glyph : null;
 }
 
 export function isEmojiGlyph(value: string): boolean {

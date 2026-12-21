@@ -87,6 +87,7 @@ pub fn run_from_process_args() -> Result<bool, String> {
 struct McpSession {
     engine: LocalEngine,
     space_slug: String,
+    space_id: String,
     background: Option<BackgroundBinding>,
 }
 
@@ -105,10 +106,11 @@ impl McpSession {
         } = launch;
         let Some(change_id) = change_id else {
             let engine = LocalEngine::open_mcp_index(&metadata_dir)?;
-            engine.find_space(&space_slug)?;
+            let space_id = engine.find_space(&space_slug)?.id;
             return Ok(Self {
                 engine,
                 space_slug,
+                space_id,
                 background: None,
             });
         };
@@ -116,6 +118,7 @@ impl McpSession {
         let space = registry.agent_change_space(&space_slug, &change_id)?;
         let root = space.local_path.clone();
         Ok(Self {
+            space_id: space.id.clone(),
             engine: registry.worktree_index(space)?,
             space_slug,
             background: Some(BackgroundBinding {
@@ -129,6 +132,13 @@ impl McpSession {
     // A provider can outlive its Change. Never serve cached rows or fall
     // back to the Draft after close, removal or worktree replacement.
     fn check_binding(&self) -> Result<(), String> {
+        let registry = self
+            .background
+            .as_ref()
+            .map_or(&self.engine, |binding| &binding.registry);
+        if registry.find_space(&self.space_slug)?.id != self.space_id {
+            return Err("Space registration changed. Restart the Agent.".into());
+        }
         if let Some(binding) = &self.background {
             let root = binding
                 .registry
@@ -475,6 +485,7 @@ pub fn run_stdio(launch: McpLaunch) -> Result<(), String> {
 fn handle_request(engine: &LocalEngine, space_slug: &str, request: Value) -> Value {
     let session = McpSession {
         engine: engine.clone(),
+        space_id: engine.find_space(space_slug).unwrap().id,
         space_slug: space_slug.to_string(),
         background: None,
     };
@@ -643,6 +654,19 @@ mod tests {
             call(&session, "get_space_context", json!({}))["isError"],
             true
         );
+    }
+
+    #[test]
+    fn live_mcp_stays_bound_to_the_original_space_id() {
+        let (temp, desktop, slug) = setup();
+        let live = McpSession::open(launch(&desktop, &slug, None)).unwrap();
+        desktop.remove_space(&slug).unwrap();
+        assert!(live.check_binding().is_err());
+        let other = temp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        desktop.add_space("Other", &slug, &other).unwrap();
+        assert_eq!(call(&live, "get_space_context", json!({}))["isError"], true);
+        assert!(McpSession::open(launch(&desktop, &slug, None)).is_ok());
     }
 
     #[test]
