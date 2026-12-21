@@ -41,7 +41,6 @@ pub struct Space {
     pub visibility: String,
     pub role: String,
     pub local_path: PathBuf,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
 }
 
@@ -68,7 +67,9 @@ struct PortableCloudLink {
     user_ref: String,
 }
 
-fn ensure_space_icon_column(connection: &Connection) -> Result<(), String> {
+const MAX_SPACE_ICON_BYTES: usize = 32;
+
+fn has_space_icon_column(connection: &Connection) -> Result<bool, String> {
     let mut statement = connection
         .prepare("PRAGMA table_info(spaces)")
         .map_err(|e| format!("cannot inspect spaces schema: {e}"))?;
@@ -77,7 +78,11 @@ fn ensure_space_icon_column(connection: &Connection) -> Result<(), String> {
         .map_err(|e| format!("cannot read spaces schema: {e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("cannot read spaces columns: {e}"))?;
-    if !columns.iter().any(|column| column == "icon") {
+    Ok(columns.iter().any(|column| column == "icon"))
+}
+
+fn ensure_space_icon_column(connection: &Connection) -> Result<(), String> {
+    if !has_space_icon_column(connection)? {
         connection
             .execute("ALTER TABLE spaces ADD COLUMN icon TEXT", [])
             .map_err(|e| format!("cannot migrate spaces icon column: {e}"))?;
@@ -85,13 +90,21 @@ fn ensure_space_icon_column(connection: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn normalize_space_icon(icon: Option<&str>) -> Option<String> {
-    let trimmed = icon?.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
+fn normalize_space_icon(icon: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = icon else {
+        return Ok(None);
+    };
+    if raw.chars().any(|ch| ch.is_control()) {
+        return Err("Space icon cannot contain control characters".to_string());
     }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_SPACE_ICON_BYTES {
+        return Err("Space icon is too long".to_string());
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 fn portable_cloud_link_path(root: &Path) -> PathBuf {
@@ -466,11 +479,13 @@ impl LocalEngine {
             .db
             .lock()
             .map_err(|_| "local database lock poisoned".to_string())?;
-        let mut statement = db
-            .prepare(
-                "SELECT id, name, slug, local_path, icon FROM spaces ORDER BY created_at, name",
-            )
-            .map_err(|e| e.to_string())?;
+        let has_icon = has_space_icon_column(&db)?;
+        let query = if has_icon {
+            "SELECT id, name, slug, local_path, icon FROM spaces ORDER BY created_at, name"
+        } else {
+            "SELECT id, name, slug, local_path FROM spaces ORDER BY created_at, name"
+        };
+        let mut statement = db.prepare(query).map_err(|e| e.to_string())?;
         let rows = statement
             .query_map([], |row| {
                 Ok(Space {
@@ -480,7 +495,7 @@ impl LocalEngine {
                     visibility: "private".to_string(),
                     role: "owner".to_string(),
                     local_path: PathBuf::from(row.get::<_, String>(3)?),
-                    icon: row.get(4)?,
+                    icon: if has_icon { row.get(4)? } else { None },
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -552,6 +567,7 @@ impl LocalEngine {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub fn add_space(&self, name: &str, slug: &str, folder: &Path) -> Result<Space, String> {
         self.add_space_with_icon(name, slug, folder, None)
     }
@@ -604,7 +620,7 @@ impl LocalEngine {
             visibility: "private".to_string(),
             role: "owner".to_string(),
             local_path: local_path.to_path_buf(),
-            icon: normalize_space_icon(icon),
+            icon: normalize_space_icon(icon)?,
         })
     }
 
@@ -656,7 +672,7 @@ impl LocalEngine {
         if trimmed.is_empty() {
             return Err("Space name cannot be empty".to_string());
         }
-        let normalized_icon = normalize_space_icon(icon);
+        let normalized_icon = normalize_space_icon(icon)?;
         let mut space = self.find_space(slug)?;
         let db = self
             .db
@@ -7289,5 +7305,76 @@ mod tests {
             .add_space_with_icon("Migrated", "migrated", &folder, Some("🌱"))
             .unwrap();
         assert_eq!(space.icon.as_deref(), Some("🌱"));
+    }
+
+    #[test]
+    fn read_only_mcp_registry_reads_pre_migration_db_without_icon_column() {
+        let temp = tempfile::tempdir().unwrap();
+        let metadata = temp.path().join("metadata");
+        std::fs::create_dir_all(&metadata).unwrap();
+        let folder = temp.path().join("legacy-space");
+        std::fs::create_dir_all(&folder).unwrap();
+        let db_path = metadata.join("local.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE spaces (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    slug TEXT NOT NULL UNIQUE,
+                    local_path TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO spaces (id, name, slug, local_path) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    "space-1",
+                    "Legacy Space",
+                    "legacy-space",
+                    folder.to_string_lossy().as_ref()
+                ],
+            )
+            .unwrap();
+        }
+        let registry = LocalEngine::open_mcp_registry(&metadata).unwrap();
+        let space = registry.find_space("legacy-space").unwrap();
+        assert_eq!(space.name, "Legacy Space");
+        assert_eq!(space.icon, None);
+    }
+
+    #[test]
+    fn space_icon_validation_and_null_serialization() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("validated");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let too_long = "a".repeat(33);
+        assert!(engine
+            .add_space_with_icon("Validated", "validated", &folder, Some(&too_long))
+            .is_err());
+        assert!(engine
+            .add_space_with_icon("Validated", "validated", &folder, Some("📚\n"))
+            .is_err());
+        assert!(engine
+            .add_space_with_icon("Validated", "validated", &folder, Some("a\x07b"))
+            .is_err());
+
+        let space = engine
+            .add_space_with_icon("Validated", "validated", &folder, Some("📚"))
+            .unwrap();
+        assert!(engine
+            .rename_space(&space.slug, "Validated", Some(&too_long))
+            .is_err());
+        assert!(engine
+            .rename_space(&space.slug, "Validated", Some("a\nb"))
+            .is_err());
+
+        let cleared = engine.rename_space(&space.slug, "Validated", None).unwrap();
+        let serialized = serde_json::to_value(&cleared).unwrap();
+        assert!(serialized.as_object().unwrap().contains_key("icon"));
+        assert!(serialized["icon"].is_null());
     }
 }

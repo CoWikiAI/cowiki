@@ -24,6 +24,10 @@ export function normalizeSpaceIcon(icon?: string | null): string | null {
   return glyph || null;
 }
 
+export function isEmojiGlyph(value: string): boolean {
+  return PICTOGRAPHIC_RE.test(value);
+}
+
 export interface SpaceAvatarGlyph {
   text: string;
   isEmoji: boolean;
@@ -32,13 +36,14 @@ export interface SpaceAvatarGlyph {
 export function spaceAvatarGlyph(name: string, icon?: string | null): SpaceAvatarGlyph {
   const explicit = normalizeSpaceIcon(icon);
   if (explicit) {
-    return { text: explicit, isEmoji: true };
+    const emoji = isEmojiGlyph(explicit);
+    return { text: emoji ? explicit : explicit.toUpperCase(), isEmoji: emoji };
   }
   const first = firstGrapheme(name);
   if (!first) {
     return { text: 'S', isEmoji: false };
   }
-  if (PICTOGRAPHIC_RE.test(first)) {
+  if (isEmojiGlyph(first)) {
     return { text: first, isEmoji: true };
   }
   return { text: first.toUpperCase(), isEmoji: false };

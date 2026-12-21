@@ -6,8 +6,10 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { C, colorForSpaceId } from '@/lib/design';
+import { useI18n } from '@/lib/I18nContext';
 import {
   SPACE_EMOJI_PRESETS,
+  isEmojiGlyph,
   normalizeSpaceIcon,
   spaceAvatarGlyph,
 } from '@/lib/space-avatar';
@@ -25,6 +27,7 @@ export function SpaceIconPicker({
   spaceColorKey,
   onChange,
 }: SpaceIconPickerProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [customValue, setCustomValue] = useState('');
 
@@ -43,8 +46,8 @@ export function SpaceIconPicker({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          aria-label="Choose space emoji"
-          title="Choose space emoji"
+          aria-label={t('Choose space emoji')}
+          title={t('Choose space emoji')}
           className={`inline-flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
             glyph.isEmoji ? 'text-lg leading-none' : 'text-sm font-bold'
           }`}
@@ -66,14 +69,14 @@ export function SpaceIconPicker({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-[264px] rounded-xl p-2.5">
         <div className="mb-2 flex items-center justify-between px-0.5">
-          <span className="text-xs font-medium text-text-secondary">Space icon</span>
+          <span className="text-xs font-medium text-text-secondary">{t('Space icon')}</span>
           {selected && (
             <button
               type="button"
               onClick={() => selectIcon(null)}
               className="rounded px-1.5 py-0.5 text-xs text-text-tertiary transition-colors hover:bg-bg-hover hover:text-text"
             >
-              Use letter
+              {t('Use letter')}
             </button>
           )}
         </div>
@@ -104,7 +107,7 @@ export function SpaceIconPicker({
               const raw = event.target.value;
               setCustomValue(raw);
               const normalized = normalizeSpaceIcon(raw);
-              if (normalized) {
+              if (normalized && isEmojiGlyph(normalized)) {
                 onChange(normalized);
               }
             }}
@@ -113,10 +116,10 @@ export function SpaceIconPicker({
               if (event.key === 'Enter') {
                 event.preventDefault();
                 const normalized = normalizeSpaceIcon(customValue);
-                if (normalized) selectIcon(normalized);
+                if (normalized && isEmojiGlyph(normalized)) selectIcon(normalized);
               }
             }}
-            placeholder="Or paste any emoji…"
+            placeholder={t('Or paste any emoji…')}
             className="h-8 text-xs"
           />
         </div>

@@ -156,8 +156,8 @@ export function SpacePanel({
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                aria-label="Space actions"
-                title="Space actions"
+                aria-label={t('Space actions')}
+                title={t('Space actions')}
                 style={{
                   width: 28, height: 28, padding: 0, border: 'none', borderRadius: 6,
                   background: 'transparent', color: C.faint, cursor: 'pointer', flexShrink: 0,

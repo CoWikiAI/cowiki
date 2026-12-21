@@ -104,7 +104,12 @@ fn local_rename_space(
 }
 
 #[tauri::command]
-fn local_remove_space(engine: State<'_, LocalEngine>, space_slug: String) -> Result<(), String> {
+fn local_remove_space(
+    engine: State<'_, LocalEngine>,
+    gate: State<'_, agent_execution_gate::AgentExecutionGate>,
+    space_slug: String,
+) -> Result<(), String> {
+    let _closing = gate.begin_space_close(&space_slug)?;
     let _mutation = engine.lock_mutations()?;
     engine.remove_space(&space_slug)
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { localSpaceIdentityFromPath } from '../src/local-space.ts';
-import { normalizeSpaceIcon, spaceAvatarGlyph } from '../src/lib/space-avatar.ts';
+import { isEmojiGlyph, normalizeSpaceIcon, spaceAvatarGlyph } from '../src/lib/space-avatar.ts';
 
 test('a selected macOS folder becomes the local Space name and slug', () => {
   assert.deepEqual(
@@ -28,6 +28,9 @@ test('folder names without ASCII letters still receive a usable slug', () => {
 test('space avatar uses explicit emoji icon when provided and keeps grapheme clusters intact', () => {
   assert.deepEqual(spaceAvatarGlyph('Research Notes', '📚'), { text: '📚', isEmoji: true });
   assert.deepEqual(spaceAvatarGlyph('DevOps', '🛠️ extra'), { text: '🛠️', isEmoji: true });
+  assert.deepEqual(spaceAvatarGlyph('Research Notes', 'a'), { text: 'A', isEmoji: false });
+  assert.equal(isEmojiGlyph('📚'), true);
+  assert.equal(isEmojiGlyph('a'), false);
   assert.equal(normalizeSpaceIcon('  🚀  '), '🚀');
   assert.equal(normalizeSpaceIcon('   '), null);
 });

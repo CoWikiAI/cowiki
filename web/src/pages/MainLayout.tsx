@@ -1459,13 +1459,14 @@ export function MainLayout() {
     if (!renameValue.trim() || !showRename) return;
     try {
       const updated = await renameWorkspace(showRename.slug, renameValue.trim(), renameIcon);
-      setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? { ...w, ...updated } : w)));
-      setActiveWorkspace((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
+      const nextIcon = updated.icon ?? null;
+      setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? { ...w, ...updated, icon: nextIcon } : w)));
+      setActiveWorkspace((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated, icon: nextIcon } : prev));
       setShowRename(null);
       setRenameValue('');
       setRenameIcon(null);
     } catch (error) {
-      setMessage({ text: error instanceof Error ? error.message : 'Failed to rename space', type: 'error' });
+      setMessage({ text: error instanceof Error ? error.message : t('Failed to rename space'), type: 'error' });
     }
   };
 
@@ -1514,13 +1515,13 @@ export function MainLayout() {
       }
       setMessage({
         text: isLocalSpace
-          ? 'Space removed from CoWiki. Local files were kept on disk.'
-          : 'Workspace deleted.',
+          ? t('Space removed from CoWiki. Local files were kept on disk.')
+          : t('Workspace deleted.'),
         type: 'success',
       });
     } catch (error) {
       setMessage({
-        text: error instanceof Error ? error.message : (isLocalSpace ? 'Failed to remove space' : 'Failed to delete workspace'),
+        text: error instanceof Error ? error.message : (isLocalSpace ? t('Failed to remove space') : t('Failed to delete workspace')),
         type: 'error',
       });
     }
@@ -2559,7 +2560,7 @@ export function MainLayout() {
           <form onSubmit={handleRename} className="space-y-4 mt-2">
             <div>
               <label className="mb-1.5 block text-sm text-text-secondary">
-                {desktop && showRename?.localPath ? 'Icon & name' : t('Name')}
+                {desktop && showRename?.localPath ? t('Icon & name') : t('Name')}
               </label>
               <div className="flex items-center gap-2">
                 {desktop && showRename?.localPath && (
@@ -2574,7 +2575,7 @@ export function MainLayout() {
               </div>
               {desktop && showRename?.localPath && (
                 <p className="mt-1.5 text-xs text-muted-foreground">
-                  Click the avatar to pick an emoji, or clear it to use the first letter.
+                  {t('Click the avatar to pick an emoji, or clear it to use the first letter.')}
                 </p>
               )}
             </div>
@@ -2629,15 +2630,15 @@ export function MainLayout() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              {desktop && showDeleteConfirm?.localPath ? 'Remove Space' : 'Delete Workspace'}
+              {desktop && showDeleteConfirm?.localPath ? t('Remove Space') : t('Delete Workspace')}
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-4 mt-2">
             <p className="text-sm text-text-secondary">
               {desktop && showDeleteConfirm?.localPath ? (
-                <>
-                  Remove <strong>{showDeleteConfirm.name}</strong> from CoWiki? Your files on disk will not be deleted, and you can add this folder again later.
-                </>
+                t('Remove “{name}” from CoWiki? Your files on disk will not be deleted, and you can add this folder again later.', {
+                  name: showDeleteConfirm.name,
+                })
               ) : (
                 <>
                   Are you sure you want to delete <strong>{showDeleteConfirm?.name}</strong>? This action cannot be undone.
@@ -2645,9 +2646,9 @@ export function MainLayout() {
               )}
             </p>
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setShowDeleteConfirm(null)}>Cancel</Button>
+              <Button variant="outline" onClick={() => setShowDeleteConfirm(null)}>{t('Cancel')}</Button>
               <Button variant="destructive" onClick={handleDeleteWorkspace}>
-                {desktop && showDeleteConfirm?.localPath ? 'Remove Space' : 'Delete Workspace'}
+                {desktop && showDeleteConfirm?.localPath ? t('Remove Space') : t('Delete Workspace')}
               </Button>
             </div>
           </div>
@@ -2803,7 +2804,7 @@ function CreateSpaceDialog({
             )}
             <div>
               <label className="mb-1.5 block text-sm text-text-secondary">
-                {desktop ? 'Space icon & name' : t('Space name')}
+                {desktop ? t('Space icon & name') : t('Space name')}
               </label>
               <div className="flex items-center gap-2">
                 {desktop && (
