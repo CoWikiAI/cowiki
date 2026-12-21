@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { localSpaceIdentityFromPath } from '../src/local-space.ts';
+import { normalizeSpaceIcon, spaceAvatarGlyph } from '../src/lib/space-avatar.ts';
 
 test('a selected macOS folder becomes the local Space name and slug', () => {
   assert.deepEqual(
@@ -22,4 +23,18 @@ test('folder names without ASCII letters still receive a usable slug', () => {
     localSpaceIdentityFromPath('/Users/octo/Documents/中文笔记'),
     { name: '中文笔记', slug: 'local-space' },
   );
+});
+
+test('space avatar uses explicit emoji icon when provided and keeps grapheme clusters intact', () => {
+  assert.deepEqual(spaceAvatarGlyph('Research Notes', '📚'), { text: '📚', isEmoji: true });
+  assert.deepEqual(spaceAvatarGlyph('DevOps', '🛠️ extra'), { text: '🛠️', isEmoji: true });
+  assert.equal(normalizeSpaceIcon('  🚀  '), '🚀');
+  assert.equal(normalizeSpaceIcon('   '), null);
+});
+
+test('space avatar falls back to leading emoji in name or uppercase initial', () => {
+  assert.deepEqual(spaceAvatarGlyph('🚀 Launch Wiki', null), { text: '🚀', isEmoji: true });
+  assert.deepEqual(spaceAvatarGlyph('research notes', null), { text: 'R', isEmoji: false });
+  assert.deepEqual(spaceAvatarGlyph('中文笔记', null), { text: '中', isEmoji: false });
+  assert.deepEqual(spaceAvatarGlyph('', null), { text: 'S', isEmoji: false });
 });

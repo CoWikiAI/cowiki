@@ -73,6 +73,7 @@ fn local_add_space(
     slug: String,
     local_path: String,
     create_directory: bool,
+    icon: Option<String>,
 ) -> Result<Space, String> {
     let _mutation = engine.lock_mutations()?;
     let selected = PathBuf::from(local_path);
@@ -88,7 +89,24 @@ fn local_add_space(
     } else {
         selected
     };
-    engine.add_space(&name, &slug, &folder)
+    engine.add_space_with_icon(&name, &slug, &folder, icon.as_deref())
+}
+
+#[tauri::command]
+fn local_rename_space(
+    engine: State<'_, LocalEngine>,
+    space_slug: String,
+    name: String,
+    icon: Option<String>,
+) -> Result<Space, String> {
+    let _mutation = engine.lock_mutations()?;
+    engine.rename_space(&space_slug, &name, icon.as_deref())
+}
+
+#[tauri::command]
+fn local_remove_space(engine: State<'_, LocalEngine>, space_slug: String) -> Result<(), String> {
+    let _mutation = engine.lock_mutations()?;
+    engine.remove_space(&space_slug)
 }
 
 #[tauri::command]
@@ -729,6 +747,8 @@ pub fn run() {
             choose_source_files,
             local_list_spaces,
             local_add_space,
+            local_rename_space,
+            local_remove_space,
             local_list_pages,
             local_recent_pages,
             local_get_page,

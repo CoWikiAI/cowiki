@@ -41,6 +41,8 @@ pub struct Space {
     pub visibility: String,
     pub role: String,
     pub local_path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -64,6 +66,32 @@ struct PortableCloudLink {
     space_id: String,
     git_url: String,
     user_ref: String,
+}
+
+fn ensure_space_icon_column(connection: &Connection) -> Result<(), String> {
+    let mut statement = connection
+        .prepare("PRAGMA table_info(spaces)")
+        .map_err(|e| format!("cannot inspect spaces schema: {e}"))?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("cannot read spaces schema: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("cannot read spaces columns: {e}"))?;
+    if !columns.iter().any(|column| column == "icon") {
+        connection
+            .execute("ALTER TABLE spaces ADD COLUMN icon TEXT", [])
+            .map_err(|e| format!("cannot migrate spaces icon column: {e}"))?;
+    }
+    Ok(())
+}
+
+fn normalize_space_icon(icon: Option<&str>) -> Option<String> {
+    let trimmed = icon?.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 fn portable_cloud_link_path(root: &Path) -> PathBuf {
@@ -394,6 +422,7 @@ impl LocalEngine {
                     name TEXT NOT NULL,
                     slug TEXT NOT NULL UNIQUE,
                     local_path TEXT NOT NULL UNIQUE,
+                    icon TEXT,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 CREATE TABLE IF NOT EXISTS cloud_links (
@@ -408,6 +437,7 @@ impl LocalEngine {
             )
             .map_err(|e| e.to_string())?;
         comments::initialize(&connection)?;
+        ensure_space_icon_column(&connection)?;
         knowledge_index::initialize(&mut connection)?;
         Ok(Self::with_database(metadata_dir, connection))
     }
@@ -437,7 +467,9 @@ impl LocalEngine {
             .lock()
             .map_err(|_| "local database lock poisoned".to_string())?;
         let mut statement = db
-            .prepare("SELECT id, name, slug, local_path FROM spaces ORDER BY created_at, name")
+            .prepare(
+                "SELECT id, name, slug, local_path, icon FROM spaces ORDER BY created_at, name",
+            )
             .map_err(|e| e.to_string())?;
         let rows = statement
             .query_map([], |row| {
@@ -448,6 +480,7 @@ impl LocalEngine {
                     visibility: "private".to_string(),
                     role: "owner".to_string(),
                     local_path: PathBuf::from(row.get::<_, String>(3)?),
+                    icon: row.get(4)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -509,7 +542,7 @@ impl LocalEngine {
         } else {
             slug.replace(['-', '_'], " ")
         };
-        let space = self.insert_space(&name, &slug, &repo)?;
+        let space = self.insert_space(&name, &slug, &repo, None)?;
         if let Err(error) = self.rebuild_search_index(&space.slug) {
             eprintln!(
                 "CoWiki imported legacy Space '{}' without its search index: {error}",
@@ -520,6 +553,16 @@ impl LocalEngine {
     }
 
     pub fn add_space(&self, name: &str, slug: &str, folder: &Path) -> Result<Space, String> {
+        self.add_space_with_icon(name, slug, folder, None)
+    }
+
+    pub fn add_space_with_icon(
+        &self,
+        name: &str,
+        slug: &str,
+        folder: &Path,
+        icon: Option<&str>,
+    ) -> Result<Space, String> {
         validate_slug(slug)?;
         if !folder.is_dir() {
             return Err("selected Space must be an existing directory".to_string());
@@ -542,12 +585,18 @@ impl LocalEngine {
         ensure_local_main(&repo)?;
         prepare_okf_repository(&repo, &local_path)?;
 
-        let space = self.insert_space(name, slug, &local_path)?;
+        let space = self.insert_space(name, slug, &local_path, icon)?;
         self.rebuild_search_index(&space.slug)?;
         Ok(space)
     }
 
-    fn insert_space(&self, name: &str, slug: &str, local_path: &Path) -> Result<Space, String> {
+    fn insert_space(
+        &self,
+        name: &str,
+        slug: &str,
+        local_path: &Path,
+        icon: Option<&str>,
+    ) -> Result<Space, String> {
         self.register_space(Space {
             id: uuid::Uuid::new_v4().to_string(),
             name: name.trim().to_string(),
@@ -555,6 +604,7 @@ impl LocalEngine {
             visibility: "private".to_string(),
             role: "owner".to_string(),
             local_path: local_path.to_path_buf(),
+            icon: normalize_space_icon(icon),
         })
     }
 
@@ -564,12 +614,13 @@ impl LocalEngine {
             .lock()
             .map_err(|_| "local database lock poisoned".to_string())?;
         db.execute(
-            "INSERT INTO spaces (id, name, slug, local_path) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO spaces (id, name, slug, local_path, icon) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 space.id,
                 space.name,
                 space.slug,
-                space.local_path.to_string_lossy().as_ref()
+                space.local_path.to_string_lossy().as_ref(),
+                space.icon.as_deref()
             ],
         )
         .map_err(|e| format!("cannot add local Space: {e}"))?;
@@ -593,6 +644,63 @@ impl LocalEngine {
             .into_iter()
             .find(|space| space.slug == slug)
             .ok_or_else(|| format!("Space '{slug}' is not registered on this device"))
+    }
+
+    pub fn rename_space(
+        &self,
+        slug: &str,
+        name: &str,
+        icon: Option<&str>,
+    ) -> Result<Space, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Space name cannot be empty".to_string());
+        }
+        let normalized_icon = normalize_space_icon(icon);
+        let mut space = self.find_space(slug)?;
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "local database lock poisoned".to_string())?;
+        let updated = db
+            .execute(
+                "UPDATE spaces SET name = ?1, icon = ?2 WHERE id = ?3",
+                params![trimmed, normalized_icon.as_deref(), space.id],
+            )
+            .map_err(|e| format!("cannot rename local Space: {e}"))?;
+        if updated == 0 {
+            return Err(format!("Space '{slug}' is not registered on this device"));
+        }
+        space.name = trimmed.to_string();
+        space.icon = normalized_icon;
+        Ok(space)
+    }
+
+    pub fn remove_space(&self, slug: &str) -> Result<(), String> {
+        let space = self.find_space(slug)?;
+        {
+            let mut db = self
+                .db
+                .lock()
+                .map_err(|_| "local database lock poisoned".to_string())?;
+            let transaction = db
+                .transaction()
+                .map_err(|e| format!("cannot start transaction to remove Space: {e}"))?;
+            knowledge_index::remove_space(&transaction, &space.id)?;
+            let deleted = transaction
+                .execute("DELETE FROM spaces WHERE id = ?1", [&space.id])
+                .map_err(|e| format!("cannot remove local Space: {e}"))?;
+            if deleted == 0 {
+                return Err(format!("Space '{slug}' is not registered on this device"));
+            }
+            transaction
+                .commit()
+                .map_err(|e| format!("cannot commit Space removal: {e}"))?;
+        }
+        if let Ok(mut checked) = self.backlinks_checked.lock() {
+            checked.remove(&space.id);
+        }
+        Ok(())
     }
 
     pub(crate) fn cloud_link(&self, space_slug: &str) -> Result<Option<CloudLink>, String> {
@@ -866,7 +974,7 @@ impl LocalEngine {
             })?;
             commit_okf_migration(&repo)?;
         }
-        let space = self.insert_space(name, slug, &local_path)?;
+        let space = self.insert_space(name, slug, &local_path, None)?;
         self.rebuild_search_index(&space.slug)?;
         Ok(space)
     }
@@ -7073,5 +7181,113 @@ mod tests {
             times[0],
             times[times.len() - 1]
         );
+    }
+
+    #[test]
+    fn rename_space_updates_display_name_and_keeps_slug_and_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+
+        assert!(engine.rename_space(&space.slug, "   ", None).is_err());
+        assert!(engine.rename_space("missing-space", "Valid", None).is_err());
+
+        let renamed = engine
+            .rename_space(&space.slug, "  Research Notes  ", Some(" 📚 "))
+            .unwrap();
+        assert_eq!(renamed.id, space.id);
+        assert_eq!(renamed.slug, space.slug);
+        assert_eq!(renamed.local_path, space.local_path);
+        assert_eq!(renamed.name, "Research Notes");
+        assert_eq!(renamed.icon.as_deref(), Some("📚"));
+
+        let listed = engine.list_spaces().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "Research Notes");
+        assert_eq!(listed[0].icon.as_deref(), Some("📚"));
+
+        let cleared = engine
+            .rename_space(&space.slug, "Research Notes", Some("   "))
+            .unwrap();
+        assert_eq!(cleared.icon, None);
+    }
+
+    #[test]
+    fn remove_space_unregisters_and_cleans_index_without_deleting_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("research");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("topic.md"),
+            "---\ntype: Note\n---\n\nSee [[index]].\n",
+        )
+        .unwrap();
+        let space = engine.add_space("Research", "research", &folder).unwrap();
+
+        {
+            let db = engine.db.lock().unwrap();
+            assert!(crate::knowledge_index::page_count(&db, &space.id).unwrap() >= 1);
+        }
+
+        engine.remove_space(&space.slug).unwrap();
+        assert!(engine.list_spaces().unwrap().is_empty());
+        assert!(engine.find_space(&space.slug).is_err());
+        assert!(engine.remove_space(&space.slug).is_err());
+        assert!(folder.join("topic.md").is_file());
+
+        {
+            let db = engine.db.lock().unwrap();
+            assert_eq!(
+                crate::knowledge_index::page_count(&db, &space.id).unwrap(),
+                0
+            );
+            let link_count: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM page_links WHERE space_id = ?1",
+                    [&space.id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(link_count, 0);
+        }
+
+        // The folder on disk can be registered again cleanly.
+        let readded = engine
+            .add_space_with_icon("Research", "research", &folder, Some("🔬"))
+            .unwrap();
+        assert_eq!(readded.slug, "research");
+        assert_eq!(readded.icon.as_deref(), Some("🔬"));
+        assert_eq!(engine.list_spaces().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn existing_local_db_without_icon_column_migrates_cleanly() {
+        let temp = tempfile::tempdir().unwrap();
+        let metadata = temp.path().join("metadata");
+        std::fs::create_dir_all(&metadata).unwrap();
+        let db_path = metadata.join("local.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE spaces (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    slug TEXT NOT NULL UNIQUE,
+                    local_path TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );",
+            )
+            .unwrap();
+        }
+        let engine = LocalEngine::open(&metadata).unwrap();
+        let folder = temp.path().join("migrated");
+        std::fs::create_dir_all(&folder).unwrap();
+        let space = engine
+            .add_space_with_icon("Migrated", "migrated", &folder, Some("🌱"))
+            .unwrap();
+        assert_eq!(space.icon.as_deref(), Some("🌱"));
     }
 }

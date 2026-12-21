@@ -65,6 +65,7 @@ import { useI18n } from '@/lib/I18nContext';
 import { apiOrigin, isDesktopClient } from '@/runtime';
 import { normalizeCloudSession } from '@/cloud/session';
 import { CloudSpaceDialog } from '@/components/cloud/CloudSpaceDialog';
+import { SpaceIconPicker } from '@/components/SpaceIconPicker';
 import { getCloudStatus, readHtmlAsset, type CloudSyncState } from '@/local-api';
 import { HtmlFileReader } from '../components/HtmlFileReader';
 import { ExcalidrawReader } from '../components/ExcalidrawDrawing';
@@ -399,11 +400,13 @@ export function MainLayout() {
   const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   const [newSlug, setNewSlug] = useState('');
+  const [newIcon, setNewIcon] = useState<string | null>(null);
   const [newLocalPath, setNewLocalPath] = useState('');
   const [creating, setCreating] = useState(false);
   const [showIngest, setShowIngest] = useState(false);
   const [showRename, setShowRename] = useState<Workspace | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [renameIcon, setRenameIcon] = useState<string | null>(null);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   useEffect(() => {
     if (!message) return;
@@ -1056,10 +1059,12 @@ export function MainLayout() {
         desktop ? 'private' : 'public',
         desktop ? newLocalPath : undefined,
         desktop && createSpaceMode === 'local',
+        desktop ? newIcon : undefined,
       );
       setShowCreate(false);
       setNewName('');
       setNewSlug('');
+      setNewIcon(null);
       setNewLocalPath('');
       setCreateSpaceMode('choose');
       await loadWorkspaces();
@@ -1453,12 +1458,14 @@ export function MainLayout() {
     e.preventDefault();
     if (!renameValue.trim() || !showRename) return;
     try {
-      await renameWorkspace(showRename.slug, renameValue.trim());
+      const updated = await renameWorkspace(showRename.slug, renameValue.trim(), renameIcon);
+      setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? { ...w, ...updated } : w)));
+      setActiveWorkspace((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
       setShowRename(null);
       setRenameValue('');
-      loadWorkspaces();
-    } catch {
-      setMessage({ text: 'Failed to rename workspace', type: 'error' });
+      setRenameIcon(null);
+    } catch (error) {
+      setMessage({ text: error instanceof Error ? error.message : 'Failed to rename space', type: 'error' });
     }
   };
 
@@ -1472,7 +1479,9 @@ export function MainLayout() {
 
   const handleDeleteWorkspace = async () => {
     if (!showDeleteConfirm) return;
-    const deletedSlug = showDeleteConfirm.slug;
+    const target = showDeleteConfirm;
+    const deletedSlug = target.slug;
+    const isLocalSpace = desktop && !!target.localPath;
     try {
       await deleteWorkspace(deletedSlug);
       activeAgentChangeIdsRef.current.delete(deletedSlug);
@@ -1481,10 +1490,39 @@ export function MainLayout() {
       }
       setViewHistory((history) => forgetSpace(history, deletedSlug));
       setShowDeleteConfirm(null);
-      loadWorkspaces();
-      setMessage({ text: 'Workspace deleted.', type: 'success' });
-    } catch {
-      setMessage({ text: 'Failed to delete workspace', type: 'error' });
+      const remaining = workspaces.filter((w) => w.id !== target.id);
+      setWorkspaces(remaining);
+      setSpacePages((prev) => {
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
+      setSpaceSources((prev) => {
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
+      if (activeWorkspace?.id === target.id) {
+        setEditingPage(false);
+        if (remaining.length > 0) {
+          void handleSelectWorkspace(remaining[0]);
+        } else {
+          setActiveWorkspace(null);
+          setActiveView(null);
+          navigate('/', { replace: true });
+        }
+      }
+      setMessage({
+        text: isLocalSpace
+          ? 'Space removed from CoWiki. Local files were kept on disk.'
+          : 'Workspace deleted.',
+        type: 'success',
+      });
+    } catch (error) {
+      setMessage({
+        text: error instanceof Error ? error.message : (isLocalSpace ? 'Failed to remove space' : 'Failed to delete workspace'),
+        type: 'error',
+      });
     }
   };
 
@@ -1813,7 +1851,7 @@ export function MainLayout() {
           creating={creating}
           error={message?.type === 'error' ? message.text : null}
           onOpenFolder={() => {
-            setShowCreate(true); setCreateSpaceMode('choose'); setNewName(''); setNewSlug(''); setNewLocalPath('');
+            setShowCreate(true); setCreateSpaceMode('choose'); setNewName(''); setNewSlug(''); setNewIcon(null); setNewLocalPath('');
           }}
         />
         <CreateSpaceDialog
@@ -1822,12 +1860,14 @@ export function MainLayout() {
           creating={creating}
           name={newName}
           slug={newSlug}
+          icon={newIcon}
           localPath={newLocalPath}
           mode={createSpaceMode}
           onModeChange={setCreateSpaceMode}
           onOpenChange={setShowCreate}
           onNameChange={handleNameChange}
           onSlugChange={setNewSlug}
+          onIconChange={setNewIcon}
           onChooseFolder={() => { void handleChooseLocalFolder(); }}
           onSubmit={handleCreateWorkspace}
           onImportObsidian={() => { setShowCreate(false); setObsidianImportOpen(true); }}
@@ -1854,10 +1894,10 @@ export function MainLayout() {
             onSelectWorkspace={handleSelectWorkspace}
             onCreateWorkspace={() => {
               if (desktop) {
-                setShowCreate(true); setCreateSpaceMode('choose'); setNewName(''); setNewSlug(''); setNewLocalPath(''); return;
+                setShowCreate(true); setCreateSpaceMode('choose'); setNewName(''); setNewSlug(''); setNewIcon(null); setNewLocalPath(''); return;
               }
               if (!hasAuth(auth)) { navigate('/login'); return; }
-              setShowCreate(true); setNewName(''); setNewSlug('');
+              setShowCreate(true); setNewName(''); setNewSlug(''); setNewIcon(null);
             }}
             onSettings={() => openSettings('app')}
             onDiscover={() => { setActiveView(null); navigate('/discover'); }}
@@ -1902,6 +1942,21 @@ export function MainLayout() {
                 pluginActions={pluginActions.filter((action) => action.id !== 'journal:today')}
                 onPluginAction={(id) => { void dispatchPluginAction(id); }}
                 journals={journalsAvailable}
+                onRenameSpace={
+                  activeWorkspace && ((desktop && !!activeWorkspace.localPath) || (!desktop && isOwner && !personal))
+                    ? () => {
+                        setShowRename(activeWorkspace);
+                        setRenameValue(activeWorkspace.name);
+                        setRenameIcon(activeWorkspace.icon ?? null);
+                      }
+                    : undefined
+                }
+                onRemoveSpace={
+                  activeWorkspace && ((desktop && !!activeWorkspace.localPath) || (!desktop && isOwner && !personal))
+                    ? () => setShowDeleteConfirm(activeWorkspace)
+                    : undefined
+                }
+                removeSpaceLabel={desktop && activeWorkspace?.localPath ? 'Remove Space' : 'Delete Workspace'}
                 onCollapse={() => setSidebarLayout((current) => ({ ...current, collapsed: true }))}
               />
               <div
@@ -2446,12 +2501,14 @@ export function MainLayout() {
         creating={creating}
         name={newName}
         slug={newSlug}
+        icon={newIcon}
         localPath={newLocalPath}
         mode={createSpaceMode}
         onModeChange={setCreateSpaceMode}
         onOpenChange={setShowCreate}
         onNameChange={handleNameChange}
         onSlugChange={setNewSlug}
+        onIconChange={setNewIcon}
         onChooseFolder={() => { void handleChooseLocalFolder(); }}
         onSubmit={handleCreateWorkspace}
         onImportObsidian={desktop ? () => { setShowCreate(false); setObsidianImportOpen(true); } : undefined}
@@ -2501,8 +2558,25 @@ export function MainLayout() {
           <DialogHeader><DialogTitle>{t('Rename Space')}</DialogTitle></DialogHeader>
           <form onSubmit={handleRename} className="space-y-4 mt-2">
             <div>
-              <label className="mb-1.5 block text-sm text-text-secondary">{t('Name')}</label>
-              <Input value={renameValue} onChange={(e) => setRenameValue(e.target.value)} autoFocus />
+              <label className="mb-1.5 block text-sm text-text-secondary">
+                {desktop && showRename?.localPath ? 'Icon & name' : t('Name')}
+              </label>
+              <div className="flex items-center gap-2">
+                {desktop && showRename?.localPath && (
+                  <SpaceIconPicker
+                    value={renameIcon}
+                    spaceName={renameValue || showRename.name}
+                    spaceColorKey={showRename.id || showRename.slug}
+                    onChange={setRenameIcon}
+                  />
+                )}
+                <Input value={renameValue} onChange={(e) => setRenameValue(e.target.value)} autoFocus />
+              </div>
+              {desktop && showRename?.localPath && (
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  Click the avatar to pick an emoji, or clear it to use the first letter.
+                </p>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" type="button" onClick={() => setShowRename(null)}>{t('Cancel')}</Button>
@@ -2550,17 +2624,31 @@ export function MainLayout() {
         onError={handleInviteError}
       />
 
-      {/* Delete workspace confirmation */}
+      {/* Delete / remove workspace confirmation */}
       <Dialog open={!!showDeleteConfirm} onOpenChange={(open) => !open && setShowDeleteConfirm(null)}>
         <DialogContent className="sm:max-w-md">
-          <DialogHeader><DialogTitle>Delete Workspace</DialogTitle></DialogHeader>
+          <DialogHeader>
+            <DialogTitle>
+              {desktop && showDeleteConfirm?.localPath ? 'Remove Space' : 'Delete Workspace'}
+            </DialogTitle>
+          </DialogHeader>
           <div className="space-y-4 mt-2">
             <p className="text-sm text-text-secondary">
-              Are you sure you want to delete <strong>{showDeleteConfirm?.name}</strong>? This action cannot be undone.
+              {desktop && showDeleteConfirm?.localPath ? (
+                <>
+                  Remove <strong>{showDeleteConfirm.name}</strong> from CoWiki? Your files on disk will not be deleted, and you can add this folder again later.
+                </>
+              ) : (
+                <>
+                  Are you sure you want to delete <strong>{showDeleteConfirm?.name}</strong>? This action cannot be undone.
+                </>
+              )}
             </p>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setShowDeleteConfirm(null)}>Cancel</Button>
-              <Button variant="destructive" onClick={handleDeleteWorkspace}>Delete Workspace</Button>
+              <Button variant="destructive" onClick={handleDeleteWorkspace}>
+                {desktop && showDeleteConfirm?.localPath ? 'Remove Space' : 'Delete Workspace'}
+              </Button>
             </div>
           </div>
         </DialogContent>
@@ -2658,12 +2746,14 @@ function CreateSpaceDialog({
   creating,
   name,
   slug,
+  icon,
   localPath,
   mode,
   onModeChange,
   onOpenChange,
   onNameChange,
   onSlugChange,
+  onIconChange,
   onChooseFolder,
   onSubmit,
   onImportObsidian,
@@ -2673,12 +2763,14 @@ function CreateSpaceDialog({
   creating: boolean;
   name: string;
   slug: string;
+  icon: string | null;
   localPath: string;
   mode: CreateSpaceMode;
   onModeChange: (mode: CreateSpaceMode) => void;
   onOpenChange: (open: boolean) => void;
   onNameChange: (name: string) => void;
   onSlugChange: (slug: string) => void;
+  onIconChange: (icon: string | null) => void;
   onChooseFolder: () => void;
   onSubmit: (event: React.FormEvent) => void;
   onImportObsidian?: () => void;
@@ -2710,8 +2802,20 @@ function CreateSpaceDialog({
               </button>
             )}
             <div>
-              <label className="mb-1.5 block text-sm text-text-secondary">{t('Space name')}</label>
-              <Input value={name} onChange={(event) => onNameChange(event.target.value)} placeholder={t('e.g. Research Notes')} autoFocus />
+              <label className="mb-1.5 block text-sm text-text-secondary">
+                {desktop ? 'Space icon & name' : t('Space name')}
+              </label>
+              <div className="flex items-center gap-2">
+                {desktop && (
+                  <SpaceIconPicker
+                    value={icon}
+                    spaceName={name}
+                    spaceColorKey={slug || name}
+                    onChange={onIconChange}
+                  />
+                )}
+                <Input value={name} onChange={(event) => onNameChange(event.target.value)} placeholder={t('e.g. Research Notes')} autoFocus />
+              </div>
             </div>
             {desktop ? (
               <div>
