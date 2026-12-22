@@ -1,73 +1,43 @@
 import { useEffect, useMemo, useState } from 'react';
-import { listGitHubTaskMembers } from '@/local-api';
-import { taskHandle, type TaskItem } from '@/lib/tasks';
-import type { PageCommentStore } from '@/lib/page-comment-store';
+import { taskHandle } from '@/lib/tasks';
+import type { CommentMember, PageCommentStore } from '@/lib/page-comment-store';
 
 export type TaskDirectory = Pick<PageCommentStore, 'currentUserId' | 'listMembers'>;
 
-// A handle is an attribution preference, not an authority to read or edit.
-// Only the local choice persists; suggestions stay within this Space/view.
-export function useTaskPeople(slug: string, storageKey: string, tasks: TaskItem[], directory?: TaskDirectory) {
-  const [local, setLocal] = useState(() => {
-    try { return taskHandle(localStorage.getItem(storageKey)); } catch { return null; }
-  });
-  const [github, setGithub] = useState<string[]>([]);
-  const [cloud, setCloud] = useState<{ viewer: string | null; members: string[] }>();
-  const [loading, setLoading] = useState(false);
-  const [failure, setFailure] = useState('');
+export interface TaskMember {
+  handle: string;
+  name: string;
+}
+
+/** Space member directory for task assignment; active only for Cloud-linked Spaces. */
+export function useTaskPeople(directory?: TaskDirectory) {
+  const [cloud, setCloud] = useState<{ viewer: string | null; members: TaskMember[] } | null>(null);
 
   useEffect(() => {
     if (!directory) return;
     let active = true;
-    directory.listMembers().then(members => {
+    directory.listMembers().then((list: CommentMember[]) => {
       if (!active) return;
-      const viewer = members.find(member => member.id === directory.currentUserId);
-      setCloud({ viewer: taskHandle(viewer?.mention ?? null), members: members.map(member => member.mention) });
-    }).catch(() => { /* offline: still allow a local handle */ });
+      const viewer = list.find((member) => member.id === directory.currentUserId);
+      const seen = new Set<string>();
+      const members: TaskMember[] = [];
+      for (const member of list) {
+        const handle = taskHandle(member.mention);
+        if (!handle || seen.has(handle)) continue;
+        seen.add(handle);
+        members.push({ handle, name: member.name || handle });
+      }
+      setCloud({ viewer: taskHandle(viewer?.mention ?? null), members });
+    }).catch(() => {
+      if (active) setCloud(null);
+    });
     return () => { active = false; };
   }, [directory]);
 
-  const remember = (handle: string | null) => {
-    setLocal(handle);
-    setFailure('');
-    try {
-      if (handle) localStorage.setItem(storageKey, handle);
-      else localStorage.removeItem(storageKey);
-    } catch { /* usable for this session */ }
-  };
-  const discover = async () => {
-    setLoading(true);
-    setFailure('');
-    try {
-      const result = await listGitHubTaskMembers(slug);
-      const handle = taskHandle(result.viewer);
-      if (!handle) throw new Error();
-      setGithub(result.members);
-      remember(handle);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      setFailure(reason === 'origin' ? 'origin' : 'github');
-    } finally {
-      setLoading(false);
-    }
-  };
-  const me = (directory && cloud?.viewer) ?? local;
-  const members = useMemo(() => {
-    const names = new Set<string>();
-    const add = (value: string | null) => {
-      const handle = taskHandle(value);
-      if (handle) names.add(handle);
-    };
-    add(me);
-    if (directory) cloud?.members.forEach(add);
-    github.forEach(add);
-    for (const task of tasks) {
-      add(task.assignee);
-      add(task.assignedBy);
-    }
-    return [...names];
-  }, [me, directory, cloud, github, tasks]);
-  return { me, members, remember, discover, loading, failure, linked: Boolean(directory && cloud?.viewer) };
+  const linked = Boolean(directory && cloud?.viewer);
+  const me = linked ? cloud!.viewer : null;
+  const members = useMemo(() => (linked ? cloud!.members : []), [linked, cloud]);
+  return { me, members, linked };
 }
 
 export type TaskPeople = ReturnType<typeof useTaskPeople>;

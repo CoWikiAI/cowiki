@@ -76,7 +76,6 @@ const COLUMNS: Array<{ status: BoardStatus; title: string }> = [
 ];
 
 interface TasksViewProps {
-  identityKey: string;
   directory?: TaskDirectory;
   onAssignTask: (task: TaskItem, assignee: string | null, actor: string | null) => Promise<void>;
   workspaceSlug: string;
@@ -121,12 +120,13 @@ function byPage(items: TaskItem[]): Array<[string, TaskItem[]]> {
   return groups;
 }
 
-export function TasksView({ workspaceSlug, identityKey, directory, journal, onOpenPage, onToggleTask, onSetTaskStatus, onAddTask, onAssignTask }: TasksViewProps) {
+export function TasksView({ workspaceSlug, directory, journal, onOpenPage, onToggleTask, onSetTaskStatus, onAddTask, onAssignTask }: TasksViewProps) {
   const { locale, t, tl } = useI18n();
   const [allTasks, setTasks] = useState<TaskItem[]>([]);
   const [scope, setScope] = useState<TaskScope>('team');
-  const people = useTaskPeople(workspaceSlug, identityKey, allTasks, directory);
-  const tasks = useMemo(() => filterTasks(allTasks, scope, people.me), [allTasks, scope, people.me]);
+  const people = useTaskPeople(directory);
+  const activeScope: TaskScope = people.linked ? scope : 'team';
+  const tasks = useMemo(() => filterTasks(allTasks, activeScope, people.me), [allTasks, activeScope, people.me]);
   const [draftAssignee, setDraftAssignee] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -250,7 +250,7 @@ export function TasksView({ workspaceSlug, identityKey, directory, journal, onOp
     setAdding(true);
     try {
       const due = draftDue || (filter === 'upcoming' ? tomorrow : null);
-      await onAddTask(newTaskLine(draft, due, draftAssignee, people.me));
+      await onAddTask(newTaskLine(draft, due, people.linked ? draftAssignee : null, people.me));
       setDraft('');
       setDraftAssignee(null);
       setDraftDue(filter === 'upcoming' ? tomorrow : '');
@@ -295,7 +295,7 @@ export function TasksView({ workspaceSlug, identityKey, directory, journal, onOp
     ['someday', t('No date')],
     ['done', t('Done')],
   ];
-  if (scope !== 'team') tabs.unshift(['open', t('All open')]);
+  if (activeScope !== 'team') tabs.unshift(['open', t('All open')]);
 
   /** To do, Doing and Done columns; drag a card, or start or finish it in place. */
   const renderBoard = (cols: Columns) => (
@@ -401,7 +401,7 @@ export function TasksView({ workspaceSlug, identityKey, directory, journal, onOp
         title={t('Tasks')}
         actions={(
           <>
-            <TaskFilters people={people} scope={scope} onSelect={next => {
+            <TaskFilters people={people} scope={activeScope} onSelect={(next) => {
               setScope(next);
               selectFilter(next === 'team' ? 'today' : 'open');
             }} />
@@ -428,7 +428,7 @@ export function TasksView({ workspaceSlug, identityKey, directory, journal, onOp
             aria-label={t('New task')}
             className="h-7 min-w-0 flex-1 bg-transparent text-body text-text outline-none placeholder:text-text-faint focus-visible:outline-none"
           />
-          {draft.trim() && <TaskAssignee people={people} label={t('Assign new task')} value={draftAssignee} onChange={setDraftAssignee} disabled={adding} />}
+          {people.linked && draft.trim() && <TaskAssignee people={people} label={t('Assign new task')} value={draftAssignee} onChange={setDraftAssignee} disabled={adding} />}
           {(draft.trim() || draftDue) && <DatePicker value={draftDue} onChange={setDraftDue} label="Due date" />}
           {draft.trim() && (
             <button type="submit" disabled={adding} className="h-7 shrink-0 rounded-md px-2.5 text-meta font-medium text-accent transition-colors hover:bg-accent-soft disabled:opacity-60">

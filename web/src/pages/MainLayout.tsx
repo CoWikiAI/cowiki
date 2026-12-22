@@ -2249,7 +2249,6 @@ export function MainLayout() {
                 <div className="scroll-pane" style={{ position: 'absolute', inset: 0, padding: '36px 56px 56px' }}>
                   <TasksView
                     key={`${activeWorkspace.id}:${auth?.id ?? 'local'}`}
-                    identityKey={`cowiki.tasks.me.${activeWorkspace.id}.${auth?.id ?? 'local'}`}
                     directory={commentStore?.scope === 'cloud' ? commentStore : undefined}
                     onAssignTask={(task, assignee, actor) =>
                       editTaskInPage(task, body => applyTaskAssignment(body, task, assignee, actor))}
