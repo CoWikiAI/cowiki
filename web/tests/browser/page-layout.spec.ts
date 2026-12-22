@@ -250,11 +250,82 @@ test('blank-line caret matches typing height and does not jump on the first keys
   expect(Math.abs(after.cursorHeight - before.cursorHeight), 'caret height jumped on first keystroke').toBeLessThan(1);
   expect(Math.abs(after.gapFromReview - before.gapFromReview), 'caret moved vertically on first keystroke').toBeLessThan(1);
 
-  // A blank line between two blocks also draws a full-height body caret without shifting the heading below.
-  const notesBefore = after.notesTop;
+  // A blank line between two headings also keeps its exact typing position on
+  // the first keystroke and on Backspace, without jumping the caret or Notes.
   await page.locator('.cm-line').nth(1).click();
-  await expect.poll(async () => (await measure()).cursorTop).toBeLessThan(notesBefore);
-  const mid = await measure();
-  expect(Math.abs(mid.cursorHeight - after.cursorHeight), 'middle blank-line caret shrank').toBeLessThan(1);
-  expect(Math.abs(mid.notesTop - notesBefore), 'clicking blank line shifted heading below').toBeLessThan(1);
+  await expect.poll(async () => (await measure()).cursorTop).toBeLessThan(after.reviewBottom);
+  const midBefore = await measure();
+  expect(Math.abs(midBefore.cursorHeight - after.cursorHeight), 'middle blank-line caret shrank').toBeLessThan(1);
+
+  await page.keyboard.type('1');
+  await expect(page.locator('.cm-line').nth(1)).toHaveText('1');
+  await expect.poll(async () => (await measure()).cursorLeft).toBeGreaterThan(midBefore.cursorLeft + 2);
+  const midAfterType = await measure();
+  expect(Math.abs(midAfterType.cursorHeight - midBefore.cursorHeight), 'middle blank-line caret height jumped on typing').toBeLessThan(1);
+  expect(Math.abs(midAfterType.cursorTop - midBefore.cursorTop), 'middle blank-line caret jumped vertically on first keystroke').toBeLessThan(1);
+  expect(Math.abs(midAfterType.notesTop - midBefore.notesTop), 'heading below middle blank line jumped on first keystroke').toBeLessThan(1);
+
+  // Backspacing back to empty keeps the caret and heading below steady too.
+  await page.keyboard.press('Backspace');
+  await expect(page.locator('.cm-line').nth(1)).toHaveText('');
+  await expect.poll(async () => (await measure()).cursorLeft).toBeLessThan(midAfterType.cursorLeft);
+  const midAfterBackspace = await measure();
+  expect(Math.abs(midAfterBackspace.cursorTop - midBefore.cursorTop), 'caret jumped vertically on Backspace to empty').toBeLessThan(1);
+  expect(Math.abs(midAfterBackspace.notesTop - midBefore.notesTop), 'heading below jumped on Backspace to empty').toBeLessThan(1);
+
+  // Clicking the heading below an active empty line lands cleanly on that heading (no accidental drag selection).
+  await page.locator('.cm-line', { hasText: 'Notes' }).click();
+  await expect.poll(async () => page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('');
+});
+
+test('typing on an empty journal section line does not jump on Home or on Esc back to reader', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.clock.setFixedTime(new Date('2026-12-22T15:00:00'));
+  const today = '---\ntype: Journal\ntitle: "2026-12-22"\ndate: 2026-12-22\n---\n\n# Tuesday, December 22, 2026\n\n## Plan\n\n## Notes\n\n## Review\n';
+  await setup(page, BODY, [['Daily/2026-12-22', today]]);
+  await page.goto(origin);
+  await page.getByRole('heading', { name: 'Plan' }).waitFor();
+
+  await page.getByRole('heading', { name: 'Plan' }).click();
+  await expect(page.locator('.cm-content')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+
+  const measure = () => page.evaluate(() => {
+    const lines = Array.from(document.querySelectorAll('.cm-line'));
+    const plan = lines.find((line) => line.textContent?.includes('Plan'))!.getBoundingClientRect();
+    const notes = lines.find((line) => line.textContent?.includes('Notes'))!.getBoundingClientRect();
+    const cursor = document.querySelector('.cm-cursor-primary')!.getBoundingClientRect();
+    return {
+      planBottom: plan.bottom,
+      cursorTop: cursor.top,
+      cursorLeft: cursor.left,
+      cursorHeight: cursor.height,
+      notesTop: notes.top,
+    };
+  });
+
+  await expect.poll(async () => {
+    const m = await measure();
+    return m.cursorTop > m.planBottom;
+  }).toBe(true);
+  const before = await measure();
+
+  await page.keyboard.type('1');
+  await expect(page.locator('.cm-line').nth(1)).toHaveText('1');
+  await expect.poll(async () => (await measure()).cursorLeft).toBeGreaterThan(before.cursorLeft + 2);
+  const after = await measure();
+
+  expect(Math.abs(after.cursorTop - before.cursorTop), 'journal blank-line caret jumped on typing 1').toBeLessThan(1);
+  expect(Math.abs(after.cursorHeight - before.cursorHeight), 'journal blank-line caret height jumped').toBeLessThan(1);
+  expect(Math.abs(after.notesTop - before.notesTop), 'journal Notes heading jumped on typing 1').toBeLessThan(1);
+
+  // Exiting edit mode keeps the typed line and headings in the exact same place.
+  const editPos = await positions(page, 'main', ['Plan', '1', 'Notes', 'Review']);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.cm-content')).toHaveCount(0);
+  const readPos = await positions(page, 'main', ['Plan', '1', 'Notes', 'Review']);
+  for (const marker of ['Plan', '1', 'Notes', 'Review']) {
+    expect(Math.abs(readPos[marker][0] - editPos[marker][0]), `${marker} shifted sideways on Esc`).toBeLessThan(0.6);
+    expect(Math.abs(readPos[marker][1] - editPos[marker][1]), `${marker} shifted vertically on Esc`).toBeLessThan(1);
+  }
 });
