@@ -49,13 +49,15 @@ export const editorTheme = EditorView.theme({
   // A blank line between blocks is the reader's gap between them; a block
   // written right under another gets the same gap above it. Locking height
   // keeps blank quote lines (which hold a hidden QuoteMark buffer) at exactly
-  // one --doc-gap across macOS CoreText and Linux FreeType/WebKitGTK.
-  '.cm-lp-blank': { lineHeight: 'var(--doc-gap)', height: 'var(--doc-gap)', fontSize: '8px' },
+  // one --doc-gap across macOS CoreText and Linux FreeType/WebKitGTK, while
+  // keeping body font-size so the caret matches normal text height.
+  '.cm-lp-blank': { lineHeight: 'var(--doc-gap)', height: 'var(--doc-gap)' },
   // CodeMirror's caret helpers beside hidden markup must not make a line taller:
   // at 1em + vertical-align: middle, a 40px heading or 12px blank quote line
   // expands past the font's line-height (notably in WebKit). Sitting on the
   // baseline at cap-height keeps coordsIn() accurate without pushing the line box.
   '.cm-widgetBuffer': { verticalAlign: 'baseline', height: '0.8em' },
+  '.cm-lp-blank .cm-widgetBuffer': { height: '6.4px' },
   // A rule is the reader's: 24px above and below a 1px line (blank lines give 12 each).
   '.cm-lp-rule': { lineHeight: '25px' },
   '.cm-lp-tight': { paddingTop: 'var(--doc-gap)' },
@@ -172,6 +174,56 @@ export const editorTheme = EditorView.theme({
     verticalAlign: 'top',
     margin: 'calc((var(--doc-line) * 1em - 15px) / 2) 7px 0 2px',
     cursor: 'pointer',
+  },
+  '.cm-lp-checkbox[data-task-state="doing"]': {
+    borderColor: C.accent,
+    background: `linear-gradient(135deg, ${C.accentSoft} 50%, transparent 50%)`,
+  },
+  '.cm-lp-checkbox[data-task-state="cancelled"]': {
+    opacity: '0.55',
+  },
+  '.cm-lp-task-cancelled': {
+    textDecoration: 'line-through',
+    color: C.muted,
+  },
+  '.cm-lp-raw-mark': {
+    color: C.muted,
+  },
+  '.cm-lp-mark-dim': {
+    color: C.faint,
+  },
+  '.cm-lp-comment': {
+    color: C.faint,
+    fontStyle: 'italic',
+  },
+  '.cm-lp-highlight': {
+    backgroundColor: 'var(--color-amber-soft)',
+    color: 'var(--color-amber-ink)',
+    borderRadius: '3px',
+    padding: '0 2px',
+  },
+  '.cm-lp-cloze': {
+    backgroundColor: C.accentSoft,
+    color: 'var(--color-accent-ink)',
+    borderBottom: `1.5px dashed ${C.accent}`,
+    borderRadius: '3px',
+    padding: '0 3px',
+  },
+  '.cm-lp-tag': {
+    backgroundColor: 'var(--color-tag)',
+    color: C.ink2,
+    borderRadius: '4px',
+    padding: '0 5px',
+    fontSize: '0.88em',
+  },
+  '.cm-lp-card-tag': {
+    backgroundColor: C.accentSoft,
+    color: 'var(--color-accent-ink)',
+    borderRadius: '4px',
+    padding: '0 5px',
+    fontSize: '0.88em',
+    fontWeight: '500',
+    textDecoration: 'none',
   },
   '.cm-lp-image': {
     maxWidth: '100%', maxHeight: '480px',

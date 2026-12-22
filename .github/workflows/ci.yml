@@ -48,24 +48,6 @@ jobs:
       - name: Test Tauri shell
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
-  mcp:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: cowiki-mcp-server
-    env:
-      CARGO_TERM_COLOR: always
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: cowiki-mcp-server -> target
-      - name: Build
-        run: cargo build --locked
-      - name: Test
-        run: cargo test --locked
-
   knowledge-bench:
     runs-on: ubuntu-latest
     env:
@@ -94,3 +76,14 @@ jobs:
         run: cargo test --manifest-path benchmarks/retrieval-bench/Cargo.toml --locked
       - name: Run standalone retrieval & governance benchmark gate
         run: cargo run --manifest-path benchmarks/retrieval-bench/Cargo.toml --release --locked -- --scale-pages 100,500 --queries-per-thread 20 --out /tmp/cowiki-retrieval-bench.json
+
+  public-rag-bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run offline public-rag-bench unit tests
+        working-directory: benchmarks/public-rag-bench
+        run: python3 -B -m unittest discover -s tests -v

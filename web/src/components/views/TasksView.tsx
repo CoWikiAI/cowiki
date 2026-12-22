@@ -5,6 +5,9 @@ import { ViewHeader, ViewIconButton, ViewTabs } from '@/components/ui/view-heade
 import { DatePicker, dayLabel } from '@/components/ui/date-picker';
 import { WeekNav } from '@/components/WeekNav';
 import { listTaskSources } from '@/local-api';
+import { openExternalUrl } from '@/external-links';
+import { TaskAssignee, TaskFilters } from './TaskAssignment';
+import { useTaskPeople, type TaskDirectory } from './useTaskPeople';
 import { addDays, dateKey, fromDateKey, journalDateFromPath, startOfIsoWeek, type JournalConfig } from '@/lib/journal';
 import { useTodayKey } from '@/lib/useTodayKey';
 import { useI18n } from '@/lib/I18nContext';
@@ -12,6 +15,7 @@ import { cn } from '@/lib/utils';
 import {
   effectiveDoneDate,
   extractTasks,
+  filterTasks,
   groupTasks,
   newTaskLine,
   tabBoard,
@@ -20,11 +24,12 @@ import {
   weekBoard,
   type BoardStatus,
   type TaskItem,
+  type TaskScope,
   type TaskTab,
   type WeekBoard,
 } from '@/lib/tasks';
 
-type Filter = TaskTab;
+type Filter = TaskTab | 'open';
 type Layout = 'list' | 'board';
 type Columns = Pick<WeekBoard, 'todo' | 'doing' | 'done'>;
 
@@ -71,6 +76,8 @@ const COLUMNS: Array<{ status: BoardStatus; title: string }> = [
 ];
 
 interface TasksViewProps {
+  directory?: TaskDirectory;
+  onAssignTask: (task: TaskItem, assignee: string | null, actor: string | null) => Promise<void>;
   workspaceSlug: string;
   journal: JournalConfig;
   /** Open the task's page; `line` is the 0-based file line when clicking a specific task. */
@@ -102,16 +109,25 @@ function relativeDay(day: string, today: string, locale: 'en' | 'zh-CN', t: Retu
   return dayLabel(day, today, locale);
 }
 
-/** Tasks in the order given, grouped by the page they live in. */
+/** Group only adjacent tasks so a repeated page never pulls older tasks forward. */
 function byPage(items: TaskItem[]): Array<[string, TaskItem[]]> {
-  const groups = new Map<string, TaskItem[]>();
-  for (const item of items) groups.set(item.path, [...(groups.get(item.path) ?? []), item]);
-  return [...groups.entries()];
+  const groups: Array<[string, TaskItem[]]> = [];
+  for (const item of items) {
+    const last = groups.at(-1);
+    if (last && last[0] === item.path) last[1].push(item);
+    else groups.push([item.path, [item]]);
+  }
+  return groups;
 }
 
-export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, onSetTaskStatus, onAddTask }: TasksViewProps) {
+export function TasksView({ workspaceSlug, directory, journal, onOpenPage, onToggleTask, onSetTaskStatus, onAddTask, onAssignTask }: TasksViewProps) {
   const { locale, t, tl } = useI18n();
-  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [allTasks, setTasks] = useState<TaskItem[]>([]);
+  const [scope, setScope] = useState<TaskScope>('team');
+  const people = useTaskPeople(directory);
+  const activeScope: TaskScope = people.linked ? scope : 'team';
+  const tasks = useMemo(() => filterTasks(allTasks, activeScope, people.me), [allTasks, activeScope, people.me]);
+  const [draftAssignee, setDraftAssignee] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -181,6 +197,7 @@ export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, on
   const groups = useMemo(() => groupTasks(tasks, today), [tasks, today]);
   const board = useMemo(() => weekBoard(tasks, dateKey(week), dateKey(addDays(week, 6))), [tasks, week]);
   const counts: Record<Filter, number> = {
+    open: groups.overdue.length + groups.today.length + groups.upcoming.length + groups.someday.length,
     today: groups.overdue.length + groups.today.length,
     week: board.todo.length + board.doing.length,
     upcoming: groups.upcoming.length,
@@ -189,26 +206,43 @@ export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, on
   };
 
   // The row stays pending until the reload that follows the write clears it.
-  const toggle = async (task: TaskItem) => {
+  const updateTask = async (task: TaskItem, change: () => Promise<void>) => {
     setPending((previous) => new Set(previous).add(taskKey(task)));
     try {
-      await onToggleTask(task);
+      await change();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
+      setPending(previous => {
+        const next = new Set(previous);
+        next.delete(taskKey(task));
+        return next;
+      });
+      return;
     }
     refresh();
   };
 
-  const move = async (task: TaskItem, status: BoardStatus) => {
-    if (task.status === status) return;
-    setPending((previous) => new Set(previous).add(taskKey(task)));
-    try {
-      await onSetTaskStatus(task, status);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    }
-    refresh();
+  const toggle = (task: TaskItem) => updateTask(task, () => onToggleTask(task));
+  const move = (task: TaskItem, status: BoardStatus) => {
+    if (task.status !== status) return updateTask(task, () => onSetTaskStatus(task, status));
   };
+
+  const assignment = (task: TaskItem) => (
+    <>
+      {task.issueUrl && (
+        <a href={task.issueUrl} title={task.issueUrl} className="shrink-0 self-center text-meta text-accent hover:underline"
+          onClick={event => {
+            event.preventDefault();
+            void openExternalUrl(event.currentTarget.href).catch(() => setError(t('Could not open issue.')));
+          }}>
+          #{task.issueUrl.split('/').pop()}
+        </a>
+      )}
+      <TaskAssignee people={people} label={t('Assign {task}', { task: task.text })}
+        value={task.assignee} by={task.assignedBy} disabled={pending.has(taskKey(task))}
+        onChange={handle => { void updateTask(task, () => onAssignTask(task, handle, people.me)); }} />
+    </>
+  );
 
   const add = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -216,8 +250,9 @@ export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, on
     setAdding(true);
     try {
       const due = draftDue || (filter === 'upcoming' ? tomorrow : null);
-      await onAddTask(newTaskLine(draft, due));
+      await onAddTask(newTaskLine(draft, due, people.linked ? draftAssignee : null, people.me));
       setDraft('');
+      setDraftAssignee(null);
       setDraftDue(filter === 'upcoming' ? tomorrow : '');
       refresh();
     } catch (caught) {
@@ -227,12 +262,19 @@ export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, on
     }
   };
 
-  const columns: Columns | null = filter === 'week' ? board : filter === 'done' ? null : tabBoard(tasks, groups, filter, today);
+  const open = [...groups.today, ...groups.overdue, ...groups.upcoming, ...groups.someday];
+  const columns: Columns | null = filter === 'open' ? {
+    todo: open.filter(item => item.status === 'todo'),
+    doing: open.filter(item => item.status === 'doing'),
+    done: groups.done.filter(item => item.status === 'done'),
+  } : filter === 'week' ? board : filter === 'done' ? null : tabBoard(tasks, groups, filter, today);
 
-  const sections: Array<{ title: string | null; items: TaskItem[]; tone?: 'red' }> = filter === 'today'
+  const sections: Array<{ title: string | null; items: TaskItem[]; tone?: 'red' }> = filter === 'open'
+    ? [{ title: null, items: open }]
+    : filter === 'today'
     ? [
-      { title: t('Overdue'), items: groups.overdue, tone: 'red' },
       { title: groups.overdue.length > 0 ? t('Today') : null, items: groups.today },
+      { title: t('Overdue'), items: groups.overdue, tone: 'red' },
     ]
     : filter === 'week'
       ? [
@@ -253,6 +295,7 @@ export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, on
     ['someday', t('No date')],
     ['done', t('Done')],
   ];
+  if (activeScope !== 'team') tabs.unshift(['open', t('All open')]);
 
   /** To do, Doing and Done columns; drag a card, or start or finish it in place. */
   const renderBoard = (cols: Columns) => (
@@ -336,11 +379,12 @@ export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, on
                       </button>
                     )}
                   </div>
-                  <div className="mt-1 flex gap-2 pl-[23px] text-caption text-text-tertiary">
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 pl-[23px] text-caption text-text-tertiary">
                     <button type="button" onClick={() => onOpenPage(task.path)} className="max-w-40 truncate hover:text-text-secondary" title={task.path}>
                       {pageLabel(task.path)}
                     </button>
                     {day && <span className={cn(column.status !== 'done' && day < today && 'text-red')}>{relativeDay(day, today, locale, t)}</span>}
+                    {assignment(task)}
                   </div>
                 </div>
               );
@@ -357,6 +401,10 @@ export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, on
         title={t('Tasks')}
         actions={(
           <>
+            <TaskFilters people={people} scope={activeScope} onSelect={(next) => {
+              setScope(next);
+              selectFilter(next === 'team' ? 'today' : 'open');
+            }} />
             {filter !== 'done' && <LayoutToggle value={layout} onChange={setLayout} />}
             <ViewIconButton label={t('Refresh')} onClick={refresh} disabled={refreshing}>
               <RefreshCw className={cn('size-3.5', refreshing && 'animate-spin')} />
@@ -366,7 +414,7 @@ export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, on
         className="mb-4"
       />
 
-      <ViewTabs label={t('Task lists')} tabs={tabs.map(([id, label]) => ({ id, label, count: counts[id] }))} value={filter} onChange={selectFilter} />
+      <ViewTabs label={t('Task lists')} className="flex-wrap gap-y-1" tabs={tabs.map(([id, label]) => ({ id, label, count: counts[id] }))} value={filter} onChange={selectFilter} />
 
       {error && <div role="alert" className="mb-3 text-small text-red">{error}</div>}
 
@@ -380,6 +428,7 @@ export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, on
             aria-label={t('New task')}
             className="h-7 min-w-0 flex-1 bg-transparent text-body text-text outline-none placeholder:text-text-faint focus-visible:outline-none"
           />
+          {people.linked && draft.trim() && <TaskAssignee people={people} label={t('Assign new task')} value={draftAssignee} onChange={setDraftAssignee} disabled={adding} />}
           {(draft.trim() || draftDue) && <DatePicker value={draftDue} onChange={setDraftDue} label="Due date" />}
           {draft.trim() && (
             <button type="submit" disabled={adding} className="h-7 shrink-0 rounded-md px-2.5 text-meta font-medium text-accent transition-colors hover:bg-accent-soft disabled:opacity-60">
@@ -412,7 +461,7 @@ export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, on
               </h2>
             )}
             {byPage(section.items).map(([path, items]) => (
-              <div key={path} className="mb-3">
+              <div key={taskKey(items[0])} className="mb-3">
                 <button
                   type="button"
                   onClick={() => onOpenPage(path)}
@@ -455,6 +504,7 @@ export function TasksView({ workspaceSlug, journal, onOpenPage, onToggleTask, on
                           </span>
                         </button>
                         {task.status === 'doing' && filter !== 'week' && <span className="mt-[3px] flex shrink-0 items-center gap-1 text-meta leading-4 text-blue"><span className="size-1.5 rounded-full bg-current" />{t('Doing')}</span>}
+                        {assignment(task)}
                         {done && effectiveDoneDate(task) ? (
                           <span className="mt-[3px] shrink-0 text-meta leading-4 text-text-faint">{relativeDay(effectiveDoneDate(task)!, today, locale, t)}</span>
                         ) : day && (filter !== 'today' || day !== today) && (

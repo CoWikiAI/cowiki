@@ -1,55 +1,50 @@
-# cowiki
+# CoWiki
 
-A collaborative knowledge base where humans and AI agents co-maintain a shared wiki, with version control, review workflows, and semantic deduplication.
+A local-first, Git-backed knowledge workspace where humans and AI agents co-maintain a portable [Open Knowledge Format (OKF) v0.1](docs/okf-v0.1.md) wiki, with local review workflows and optional CoWiki Cloud collaboration.
 
 ## Language
 
+**Space**:
+A Git-backed folder of Markdown files using OKF v0.1 structure. A local Space works completely offline on desktop with no account or backend; it can optionally be linked to a shared **Cloud Space** for team publishing, permissions, and browser review.
+_Avoid_: workspace (legacy v1 API term)
+
 **Source**:
-Raw input material — a URL, file, document, or session export that hasn't been compiled into a wiki page yet.
+Raw reference material (URL, file, document, or note) stored under `.cowiki/sources/` as an OKF `type: Source` concept, before or alongside compilation into wiki pages.
 _Avoid_: resource, input, data
 
-**Page**:
-A compiled wiki document in Markdown with frontmatter, living in `wiki/`. One concept per page, interlinked via `[[wikilinks]]`.
-_Avoid_: article, entry, note, document (too generic)
+**Page** (Concept):
+A Markdown document with YAML frontmatter (at minimum a non-empty `type`) anywhere in the Space's arbitrary directory hierarchy. Identified by its stable bundle-relative path (Concept ID = path without `.md`), interlinked via Markdown links or `[[wikilinks]]`.
+_Avoid_: article, entry, document (too generic)
 
-**Personal Space**:
-A user's private Git branch (`user/{user_id}`) where they freely ingest sources and compile pages. Only visible to the owning user and their agents.
-_Avoid_: workspace, local, draft
+**Current Draft**:
+The user's live working tree in a local Space. Edits made by the user or a Live Agent session appear here immediately and can be inspected in **Reviews** or saved as a **Checkpoint**.
+_Avoid_: user branch (`user/{id}` was the retired v1 hosted model)
 
-**Shared Space**:
-The `main` branch of the cowiki repo. Contains reviewed, approved pages that all team members and agents can read.
-_Avoid_: public, common, global
-
-**Submit**:
-The act of proposing pages from a Personal Space to the Shared Space. Triggers lightweight compilation (formatting, dedup check, summary generation) and creates a review request.
-_Avoid_: push, publish, commit (these are Git internals the user doesn't see)
+**Agent Change**:
+An isolated Git worktree created for a Background Agent session so an Agent can edit multiple pages safely without colliding with the user's Current Draft. Humans inspect the diff in **Reviews** and either merge or discard the change as a unit.
+_Avoid_: background branch, worktree (Git internals in user-facing UI)
 
 **Review**:
-The process of examining a submission. The reviewer sees an LLM-generated summary plus full diff, and can approve, reject, or request changes.
-_Avoid_: merge, PR, pull request (Git internals)
+Inspecting a diff before accepting it — either locally (Current Draft changes or an isolated Agent Change) or on CoWiki Cloud (a pull request submitted to a shared Cloud Space).
+_Avoid_: merge, PR (use Review in user-facing local UI; Cloud API models pull requests internally)
 
-**Compile**:
-LLM-powered transformation of sources into structured wiki pages — extracting concepts, generating summaries, resolving wikilinks.
-_Avoid_: build, generate, process
+**Checkpoint**:
+A named local Git snapshot saved in **History** (manually or via auto-checkpoint) so the user can trace or recover earlier states of a local Space.
 
-**Ingest**:
-Adding a source (URL, file, session export) into a Personal Space for later compilation.
-_Avoid_: import, upload, fetch
+**Cloud Space**:
+A shared Space hosted by the sibling `cowiki-backend` service (accessed in the browser under `/cloud` or synced from desktop). Supports roles (`owner`, `manager`, `editor`, `viewer`), invitations, pull-request reviews, comments, and notifications.
 
 ## Relationships
 
-- A **Source** is ingested into a **Personal Space**
-- **Compile** transforms **Sources** into **Pages**
-- A **Submit** moves **Pages** from **Personal Space** to **Shared Space** via **Review**
-- A **Page** lives in exactly one space at a time (personal or shared)
-- Multiple **Sources** can contribute to a single **Page**
+- A **Space** is a local Git folder; its derived SQLite search/backlink index is always rebuildable from Markdown and Git.
+- A **Source** lives in `.cowiki/sources/` and can inform one or more **Pages**.
+- Agents read local Spaces via the embedded read-only MCP (`docs/mcp.md`) and edit Markdown files directly in either the **Current Draft** (Live mode) or an **Agent Change** (Background mode).
+- A **Review** lets humans keep/merge or discard changes before they land on the Space's history or a shared **Cloud Space**.
 
-## Example dialogue
+## Authoritative references
 
-> **Dev:** "I found a good article about retry patterns. How do I get it into the team wiki?"
-> **Domain expert:** "First **ingest** it — that puts it in your **Personal Space**. Then **compile** to turn it into a **Page**. When you're happy with it, **submit** to the **Shared Space**. A teammate will **review** it before it lands."
-
-## Flagged ambiguities
-
-- "document" was used loosely to mean both Source and Page — resolved: Source is raw input, Page is compiled output.
-- "branch" and "repo" are implementation details (Git); users see Personal Space and Shared Space.
+- [docs/okf-v0.1.md](docs/okf-v0.1.md) — OKF v0.1 conformance and bundle structure
+- [docs/syntax.md](docs/syntax.md) — Markdown, task, and flashcard syntax
+- [docs/mcp.md](docs/mcp.md) — embedded local MCP server contract
+- [docs/builtin-plugins.md](docs/builtin-plugins.md) — trusted built-in plugins
+- [AGENTS.md](AGENTS.md) — client vs. `cowiki-backend` repository boundary

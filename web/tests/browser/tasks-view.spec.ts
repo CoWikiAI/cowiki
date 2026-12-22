@@ -17,12 +17,30 @@ test.afterAll(async () => { await server.close(); });
 const done = Array.from({ length: 40 }, (_, index) => `- [x] Finished task ${index + 1} ✅ 2026-11-2${index % 4}`).join('\n');
 const TASKS = `---\ntype: Note\ntitle: Plan\n---\n\n# Plan\n\n- [ ] Write the report 📅 2026-11-24\n- TODO [#A] Ship Logseq fix\n  DEADLINE: <2026-11-24 Tue>\n${done}\n- [ ] Deep bottom task 📅 2026-11-24\n`;
 
-async function desktop(page: Page) {
+interface CloudFixture {
+  viewerId: string;
+  viewerName: string;
+  members: Array<{ userId: string; handle: string; displayName: string; role: string }>;
+}
+
+async function desktop(page: Page, files = new Map([['Plan.md', TASKS]]), cloud?: CloudFixture) {
   const space = { name: 'My Space', slug: 'personal', id: 'personal', visibility: 'private', role: 'owner', localPath: '/Users/me/cowiki/personal' };
-  const files = new Map<string, string>([['Plan.md', TASKS]]);
   await page.clock.setFixedTime(new Date(2026, 10, 24, 15, 0));
-  await page.route('**/*', (route) => route.request().url().startsWith(origin) ? route.continue() : route.abort());
-  await page.exposeFunction('fixtureInvoke', async (cmd: string, args?: { pageSlug?: string; content?: string }) => {
+  await page.route('**/*', (route) => {
+    const url = route.request().url();
+    if (cloud && url.includes('/api/spaces/cloud-space-1/members')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(cloud.members),
+      });
+    }
+    if (cloud && url.includes('/api/notifications/unread-count')) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ count: 0 }) });
+    }
+    return url.startsWith(origin) ? route.continue() : route.abort();
+  });
+  await page.exposeFunction('fixtureInvoke', async (cmd: string, args?: { pageSlug?: string; content?: string; expectedContent?: string; url?: string }) => {
     switch (cmd) {
       case 'local_list_spaces': return [space];
       case 'local_list_pages': return [...files.keys()].map((path) => {
@@ -37,6 +55,7 @@ async function desktop(page: Page) {
       }
       case 'local_write_page': {
         const path = `${args?.pageSlug ?? ''}.md`;
+        if (args?.expectedContent !== undefined && files.get(path) !== args.expectedContent) throw new Error('Concurrent edit');
         files.set(path, args?.content ?? '');
         return null;
       }
@@ -45,15 +64,140 @@ async function desktop(page: Page) {
       case 'local_list_card_sources': case 'local_recent_pages': case 'local_list_sources': case 'local_list_backlinks': return [];
       case 'local_list_page_comments': return { comments: [], snapshots: [] };
       case 'local_working_diff': case 'local_list_agent_changes': return [];
-      case 'cloud_get_status': return { state: 'unlinked', conflicts: [], message: '', pullRequest: null, committed: false, cloudSpaceId: null, cloudBaseUrl: null };
+      case 'cloud_get_status': return cloud
+        ? { state: 'synced', conflicts: [], message: '', pullRequest: null, committed: true, cloudSpaceId: 'cloud-space-1', cloudBaseUrl: origin }
+        : { state: 'unlinked', conflicts: [], message: '', pullRequest: null, committed: false, cloudSpaceId: null, cloudBaseUrl: null };
       default: return null;
     }
   });
-  await page.addInitScript(() => {
+  await page.addInitScript((session: { id: string; name: string } | null) => {
     Object.assign(window, { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Reflect.get(window, 'fixtureInvoke')(cmd, args) } });
     localStorage.setItem('cowiki.personal.preferences', JSON.stringify({ autoCheckpoint: false }));
-  });
+    if (session) {
+      localStorage.setItem('cowiki_api_key', 'cw_test_token');
+      localStorage.setItem('cowiki_user', JSON.stringify({ id: session.id, name: session.name, mode: 'remote' }));
+    }
+  }, cloud ? { id: cloud.viewerId, name: cloud.viewerName } : null);
 }
+
+async function openTasks(page: Page) {
+  await page.goto(origin);
+  await page.getByRole('button', { name: /^Tasks\s*\d*$/ }).first().click();
+}
+
+const ALICE_ID = '11111111-1111-4111-8111-111111111111';
+const BOB_ID = '22222222-2222-4222-8222-222222222222';
+const TEAM_MEMBERS = [
+  { userId: ALICE_ID, handle: 'alice', displayName: 'Alice', role: 'owner' },
+  { userId: BOB_ID, handle: 'bob', displayName: 'Bob', role: 'editor' },
+];
+
+test('pure local Spaces hide team assignment UI while showing read-only assignees and issue links', async ({ page }) => {
+  const files = new Map([['Meeting.md', '# Minutes\n- [ ] Review report [#42](https://github.com/org/repo/issues/42) [assignee:: @bob] [assigned-by:: @alice]\n- [ ] Local note 📅 2026-11-24\n']]);
+  await desktop(page, files);
+  await openTasks(page);
+  await expect(page.getByRole('button', { name: 'Task filters' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Assign Local note' })).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'New task' }).fill('Personal errand');
+  await expect(page.getByRole('button', { name: 'Assign new task' })).toHaveCount(0);
+  await page.getByRole('tab', { name: /^No date/ }).click();
+  await expect(page.getByText('@bob')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Assign Review report' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: '#42' })).toHaveAttribute('href', 'https://github.com/org/repo/issues/42');
+});
+
+test('Cloud-linked Spaces assign tasks from the shared member directory and filter by teammate', async ({ page, browser }) => {
+  const files = new Map([['Meeting.md', '# Minutes\n- [ ] Review report [#42](https://github.com/org/repo/issues/42)\n- [ ] Other work\n']]);
+  await desktop(page, files, { viewerId: ALICE_ID, viewerName: 'Alice', members: TEAM_MEMBERS });
+  await openTasks(page);
+  await page.getByRole('tab', { name: /^No date/ }).click();
+  await page.getByRole('button', { name: 'Assign Review report' }).click();
+  await expect(page.getByRole('button', { name: /Load from GitHub/ })).toHaveCount(0);
+  await page.getByRole('button', { name: /Bob.*@bob/ }).click();
+  await expect(page.getByRole('button', { name: 'Assign Review report' })).toHaveText('@bob');
+  expect(files.get('Meeting.md')).toContain('[assignee:: @bob] [assigned-by:: @alice]');
+  expect(files.get('Meeting.md')).toContain('[#42](https://github.com/org/repo/issues/42)');
+  await page.getByRole('button', { name: 'Task filters' }).click();
+  await page.getByRole('button', { name: 'Assigned by me' }).click();
+  await expect(page.getByText('Other work')).toHaveCount(0);
+
+  const bob = await browser.newPage();
+  try {
+    await desktop(bob, files, { viewerId: BOB_ID, viewerName: 'Bob', members: TEAM_MEMBERS });
+    await openTasks(bob);
+    await bob.getByRole('button', { name: 'Task filters' }).click();
+    await bob.getByRole('button', { name: 'My tasks' }).click();
+    await expect(bob.getByRole('button', { name: 'Review report', exact: true })).toBeVisible();
+    await expect(bob.getByText('Other work')).toHaveCount(0);
+    await bob.getByRole('button', { name: 'Board', exact: true }).click();
+    await bob.getByRole('checkbox', { name: 'Complete Review report' }).click();
+    await expect(bob.getByRole('list', { name: 'Done' }).getByRole('checkbox', { name: 'Reopen Review report' })).toBeChecked();
+    await expect.poll(() => files.get('Meeting.md')).toContain('- [x] Review report');
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await page.getByRole('tab', { name: /^Done/ }).click();
+    await expect(page.getByRole('checkbox', { name: 'Reopen Review report' })).toBeChecked();
+  } finally {
+    await bob.close();
+  }
+});
+
+test('Cloud-linked assignment on quick add, reassign on board, unassign on list, and stale-edit protection', async ({ page }) => {
+  const files = new Map<string, string>();
+  await desktop(page, files, { viewerId: ALICE_ID, viewerName: 'Alice', members: TEAM_MEMBERS });
+  await openTasks(page);
+  await page.getByRole('textbox', { name: 'New task' }).fill('Draft agenda');
+  await page.getByRole('button', { name: 'Assign new task' }).click();
+  await page.getByRole('textbox', { name: 'Assignee' }).fill('bob');
+  await page.getByRole('button', { name: /Bob.*@bob/ }).click();
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  const owner = page.getByRole('button', { name: 'Assign Draft agenda' });
+  await expect(owner).toHaveText('@bob');
+  await page.getByRole('button', { name: 'Board', exact: true }).click();
+  await owner.click();
+  await page.getByRole('button', { name: /Alice.*@alice/ }).click();
+  await expect(owner).toHaveText('@alice');
+  await page.getByRole('button', { name: 'List', exact: true }).click();
+  await owner.click();
+  await page.getByRole('button', { name: 'Unassign', exact: true }).click();
+  await expect(owner).toHaveText('');
+  await page.getByRole('button', { name: 'Task filters' }).click();
+  await page.getByRole('button', { name: 'Unassigned', exact: true }).click();
+  await expect(page.getByText('Draft agenda', { exact: true })).toBeVisible();
+  expect([...files.values()].join('')).not.toContain('[assignee::');
+
+  // Concurrent edit on disk refuses stale assignment write.
+  await owner.click();
+  const [journalPath] = [...files.keys()];
+  const updated = '- [ ] Draft agenda 📅 2026-11-24 [assignee:: @bob]';
+  files.set(journalPath, updated);
+  await page.getByRole('button', { name: /Alice.*@alice/ }).click();
+  await expect(page.getByRole('alert')).toContainText('This task changed in its page');
+  expect(files.get(journalPath)).toBe(updated);
+});
+
+test('Today and All open show the newest tasks first across pages', async ({ page }) => {
+  const plan = [
+    '- [ ] Archive outline 📅 2023-01-12',
+    '- [ ] Review slides 📅 2026-11-23',
+    '- [ ] Publish notes 📅 2026-11-24',
+  ].join('\n');
+  await desktop(page, new Map([
+    ['Plan.md', plan],
+    ['journal/2026-11-22.md', '- TODO Confirm speakers'],
+  ]), { viewerId: ALICE_ID, viewerName: 'Alice', members: TEAM_MEMBERS });
+  await openTasks(page);
+
+  const rows = page.getByRole('listitem').filter({ has: page.getByRole('checkbox') });
+  const order = [/Publish notes/, /Review slides/, /Confirm speakers/, /Archive outline/];
+  await expect(rows).toHaveText(order);
+  await page.getByRole('button', { name: 'Board', exact: true }).click();
+  await expect(page.getByRole('list', { name: 'To do' }).getByRole('listitem')).toHaveText(order);
+
+  await page.getByRole('button', { name: 'Task filters' }).click();
+  await page.getByRole('button', { name: 'Unassigned', exact: true }).click();
+  await expect(page.getByRole('tab', { name: /^All open/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(rows).toHaveText(order);
+});
 
 test('a list growing past the window does not narrow the column', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 600 });

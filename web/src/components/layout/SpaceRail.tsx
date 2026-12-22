@@ -7,11 +7,13 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { C, colorForSpaceId } from '@/lib/design';
 import { useI18n } from '@/lib/I18nContext';
+import { spaceAvatarGlyph } from '@/lib/space-avatar';
 
 export interface SpaceRailItem {
   id: string;
   name: string;
   slug: string;
+  icon?: string | null;
 }
 
 interface SpaceRailProps<T extends SpaceRailItem> {
@@ -91,16 +93,25 @@ export function SpaceRail<T extends SpaceRailItem>({
           Use a stable color + initial rather than encoding storage mode here. */}
       {workspaces.map((ws) => {
         const color = colorForSpaceId(ws.id || ws.slug);
+        const glyph = spaceAvatarGlyph(ws.name, ws.icon);
         return (
         <SpaceTile
           key={ws.id}
           workspace={ws}
           active={activeWorkspaceId === ws.id}
           onClick={() => onSelectWorkspace(ws)}
-          style={{
-            background: color,
-            color: C.onAccent,
-          }}
+          icon={glyph.text}
+          isEmoji={glyph.isEmoji}
+          style={glyph.isEmoji
+            ? {
+                background: C.panel,
+                color: C.ink,
+                border: `1px solid ${C.line}`,
+              }
+            : {
+                background: color,
+                color: C.onAccent,
+              }}
         />
         );
       })}
@@ -214,12 +225,14 @@ function SpaceTile({
   onClick,
   style,
   icon,
+  isEmoji = false,
 }: {
   workspace: SpaceRailItem;
   active: boolean;
   onClick: () => void;
   style: React.CSSProperties;
   icon?: React.ReactNode;
+  isEmoji?: boolean;
 }) {
   return (
     <Tooltip>
@@ -237,7 +250,7 @@ function SpaceTile({
             style={{
               width: 40, height: 40, borderRadius: 12, border: 'none', cursor: 'pointer',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: 14, fontWeight: 650, transition: 'opacity 0.15s',
+              fontSize: isEmoji ? 19 : 14, fontWeight: isEmoji ? 400 : 650, lineHeight: 1, transition: 'opacity 0.15s',
               opacity: active ? 1 : 0.7,
               ...style,
             }}
