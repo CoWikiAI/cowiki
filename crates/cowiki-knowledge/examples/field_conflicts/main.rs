@@ -1,10 +1,11 @@
 //! Offline experiment for #169. Compare one explicitly named field across
-//! retrieved passages or all indexed pages. See README.md for the supported forms and limitations.
+//! retrieved passages, all indexed pages or a proposed edit. See README.md.
 use cowiki_knowledge::{embeddings::LocalHashProjectionEmbedder, knowledge_index as index, okf};
 use pulldown_cmark::{Event, Parser, Tag};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 const SPACE: &str = "offline";
@@ -58,8 +59,21 @@ struct Comparison {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+enum Selection {
+    BudgetedSearch,
+    IndexScan,
+    Changed {
+        page: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lines: Option<RangeInclusive<usize>>,
+    },
+}
+
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Report {
+    selection: Selection,
     fields: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scanned_pages: Option<usize>,
@@ -221,15 +235,14 @@ fn field_lines<'a>(markdown: &'a str, fields: &[String]) -> Vec<(usize, &'a str,
     lines
 }
 
-fn inspect(root: &Path, fields: Vec<String>, scan: bool) -> Result<Report, String> {
+const USAGE: &str = "Usage: field_conflicts [--scan | --changed PAGE [--lines START-END]] <Space directory> <field> [equivalent field ...] (1–8 names)";
+
+fn inspect(root: &Path, fields: Vec<String>, selection: Selection) -> Result<Report, String> {
     if !root.is_dir()
         || !(1..=8).contains(&fields.len())
         || fields.iter().any(|field| field.trim().is_empty())
     {
-        return Err(
-            "Usage: field_conflicts [--scan] <Space directory> <field> [equivalent field ...] (1–8 names)"
-                .into(),
-        );
+        return Err(USAGE.into());
     }
     let mut db = Connection::open_in_memory().map_err(|e| e.to_string())?;
     let embedder = LocalHashProjectionEmbedder::default();
@@ -240,12 +253,17 @@ fn inspect(root: &Path, fields: Vec<String>, scan: bool) -> Result<Report, Strin
     // stable source order even when two aliases retrieve the same passage.
     type ClaimsByLocation = BTreeMap<(String, usize), Claim>;
     let mut groups: BTreeMap<(String, String), ClaimsByLocation> = BTreeMap::new();
-    // Both modes read the same in-memory snapshot and apply the same policy
-    // rules. Scan visits each indexed page once, independent of search rank.
+    // Never open a caller-supplied page path. Match it exactly against the
+    // in-memory snapshot, and require independent verification on other pages.
+    let (changed, changed_lines) = match &selection {
+        Selection::Changed { page, lines } => (Some(page.as_str()), lines.as_ref()),
+        _ => (None, None),
+    };
     let today = okf::utc_today_iso();
-    let mut collect = |path: &str, md: &str, lines: std::ops::RangeInclusive<usize>| {
+    let mut collect = |path: &str, md: &str, lines: RangeInclusive<usize>| {
         let meta = okf::parse_metadata(md);
-        if meta.status != "active"
+        if changed.is_some_and(|page| page != path && !meta.is_human_verified())
+            || meta.status != "active"
             || meta.is_stale_as_of(Some(&today))
             || meta
                 .stale_after
@@ -278,20 +296,38 @@ fn inspect(root: &Path, fields: Vec<String>, scan: bool) -> Result<Report, Strin
                 );
         }
     };
-    let mut scanned_pages = None;
-    if scan {
+    let scanned_pages = if !matches!(selection, Selection::BudgetedSearch) {
         let mut stmt = db
             .prepare("SELECT path, body FROM indexed_pages WHERE space_id = ?1 ORDER BY path")
             .map_err(|e| e.to_string())?;
         let mut rows = stmt.query([SPACE]).map_err(|e| e.to_string())?;
         let mut count = 0;
+        let mut found = false;
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             let path: String = row.get(0).map_err(|e| e.to_string())?;
             let md: String = row.get(1).map_err(|e| e.to_string())?;
-            collect(&path, &md, 1..=usize::MAX);
+            let mut range = 1..=usize::MAX;
+            if changed == Some(path.as_str()) {
+                found = true;
+                if let Some(lines) = changed_lines {
+                    if *lines.end() > md.lines().count() {
+                        return Err(format!("changed lines exceed the indexed page {path}"));
+                    }
+                    range = lines.clone();
+                }
+            }
+            collect(&path, &md, range);
             count += 1;
         }
-        scanned_pages = Some(count);
+        if let Some(page) = changed {
+            if !found {
+                return Err(format!("changed page is not indexed in this Space: {page}"));
+            }
+            // A disagreement among existing references alone is unrelated
+            // to this change. Keep only groups with a selected claim.
+            groups.retain(|_, claims| claims.values().any(|claim| claim.path == page));
+        }
+        Some(count)
     } else {
         let mut source = db
             .prepare("SELECT body FROM indexed_pages WHERE space_id = ?1 AND path = ?2")
@@ -315,7 +351,8 @@ fn inspect(root: &Path, fields: Vec<String>, scan: bool) -> Result<Report, Strin
                 collect(&hit.page_path, &md, hit.start_line..=hit.end_line);
             }
         }
-    }
+        None
+    };
     let comparisons = groups
         .into_iter()
         .map(|((scope, kind), group)| {
@@ -329,6 +366,7 @@ fn inspect(root: &Path, fields: Vec<String>, scan: bool) -> Result<Report, Strin
         })
         .collect();
     Ok(Report {
+        selection,
         fields,
         scanned_pages,
         retrieved_passages: seen.len(),
@@ -336,15 +374,38 @@ fn inspect(root: &Path, fields: Vec<String>, scan: bool) -> Result<Report, Strin
     })
 }
 
-fn main() -> Result<(), String> {
-    let mut args = std::env::args().skip(1).peekable();
-    let scan = args.next_if(|arg| arg == "--scan").is_some();
-    let root = args.next().unwrap_or_default();
-    let report = inspect(
+fn run(args: impl Iterator<Item = String>) -> Result<Report, String> {
+    let mut args = args.peekable();
+    let selection = if args.next_if(|arg| arg == "--scan").is_some() {
+        Selection::IndexScan
+    } else if args.next_if(|arg| arg == "--changed").is_some() {
+        let page = args.next().ok_or(USAGE)?;
+        let lines = if args.next_if(|arg| arg == "--lines").is_some() {
+            let value = args.next().ok_or(USAGE)?;
+            let (start, end) = value.split_once('-').ok_or(USAGE)?;
+            let start = start.parse::<usize>().map_err(|_| USAGE)?;
+            let end = end.parse::<usize>().map_err(|_| USAGE)?;
+            if start == 0 || start > end {
+                return Err(USAGE.into());
+            }
+            Some(start..=end)
+        } else {
+            None
+        };
+        Selection::Changed { page, lines }
+    } else {
+        Selection::BudgetedSearch
+    };
+    let root = args.next().ok_or(USAGE)?;
+    inspect(
         Path::new(&root),
         args.map(|s| s.trim().to_owned()).collect(),
-        scan,
-    )?;
+        selection,
+    )
+}
+
+fn main() -> Result<(), String> {
+    let report = run(std::env::args().skip(1))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?

@@ -1,6 +1,6 @@
 # Check a policy field offline
 
-This example explores a small part of [#169](https://github.com/CoWikiAI/cowiki/issues/169). It highlights different values for one named field across retrieved Markdown pages. The desktop app, MCP and Space files are unchanged.
+This example explores a small part of [#169](https://github.com/CoWikiAI/cowiki/issues/169). It highlights different values for one named field in Markdown pages. You can also check a specific edit against verified references. The desktop app, MCP and Space files are unchanged.
 
 ## Try it
 
@@ -38,7 +38,7 @@ With both labels supplied, the report flags a possible conflict and cites lines 
 
 ## Interpret the report
 
-The example builds a disposable in-memory index using the local embedding provider even when remote embedding settings exist. It runs the production hybrid search once per label with default budgets, deduplicates hits and reads the corresponding Markdown from that same snapshot. The report groups claims by their declared OKF scope and unit.
+The example builds a disposable in-memory index using the local embedding provider even when remote embedding settings exist. By default it runs the production hybrid search once per label with default budgets, deduplicates hits and reads the corresponding Markdown from that same snapshot. The report groups claims by their declared OKF scope and unit.
 
 | Outcome | Meaning |
 | --- | --- |
@@ -46,7 +46,7 @@ The example builds a disposable in-memory index using the local embedding provid
 | `same_value` | Comparable claims across pages have the same normalized value. |
 | `insufficient_evidence` | The group lacks a verified reference or a second comparable page. |
 
-An empty `comparisons` array means no eligible field was found. Retrieval is budgeted, so a clean report cannot rule out conflicts elsewhere. Each group's citations refer to the indexed snapshot. Recheck the file before acting.
+An empty `comparisons` array means the selection contained no eligible field. Treat it as unassessed. The report labels the default mode as `selection.mode = budgeted_search`. It can miss conflicts outside the retrieved passages. Each group's citations refer to the indexed snapshot. Recheck the file before acting.
 
 ## Comparing search with a scan
 
@@ -57,7 +57,23 @@ cargo run --manifest-path crates/cowiki-knowledge/Cargo.toml \
   --example field_conflicts -- --scan /path/to/space "退款期限" "退款时限"
 ```
 
-The default mode checks the line ranges returned by hybrid search. The scan skips query ranking and reports `scannedPages` with `retrievedPassages` set to zero. Both modes use the same source snapshot, field matching, eligibility rules and line citations. A scan can find differences outside the search budget. It still misses unindexed files, other labels and free-form text, and reads the entire index even for a one-page change. This is an offline comparison only.
+The default mode checks the line ranges returned by hybrid search. The scan (`selection.mode = index_scan`) skips query ranking and reports `scannedPages` with `retrievedPassages` set to zero. Both modes use the same source snapshot, field matching, eligibility rules and line citations. A scan can find differences outside the search budget. It still misses unindexed files, other labels and free-form text, and reads the entire index even for a one-page change. This is an offline comparison only.
+
+## Check a proposed edit
+
+If the second page above is saved as `notes.md`, check its third line with the following command.
+
+```bash
+cargo run --manifest-path crates/cowiki-knowledge/Cargo.toml \
+  --example field_conflicts -- --changed notes.md --lines 3-3 /path/to/space "退款期限" "退款时限"
+```
+
+The report identifies the selected page and inclusive range under `selection` with mode `changed`. It compares line 3 against line 8 of the verified policy and reports a possible conflict. Selecting only line 1 returns no comparisons because it contains a heading. Omit `--lines` to check the whole page.
+
+- Use the exact Space-relative indexed path and the line numbers of the proposed file, starting at 1 and counting frontmatter. A missing page or invalid range fails the command. The path is matched against the disposable index and never opened separately.
+- The scan checks every indexed page for eligible references. Only a **different**, human-verified page in the same scope and unit can serve as a reference, even if the changed page still carries a verification flag. A selected claim with no such reference yields `insufficient_evidence`.
+- Only groups with a selected claim appear. A disagreement between other pages about an unrelated unit or scope cannot flag the edit. If verified references for the selected field disagree, review the citations before drawing conclusions.
+- Supply the proposed worktree, field names and line range yourself. The example does not read Git diffs, assess deleted lines or submit an Agent Change.
 
 ## Boundaries
 

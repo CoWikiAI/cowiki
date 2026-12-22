@@ -6,9 +6,19 @@ fn check(a: &str, b: &str, fields: &[&str]) -> Report {
     fs::write(space.path().join("a.md"), a).unwrap();
     fs::write(space.path().join("b.md"), b).unwrap();
     let labels = || fields.iter().map(|s| s.to_string()).collect();
-    let report = inspect(space.path(), labels(), false).unwrap();
-    let scan = inspect(space.path(), labels(), true).unwrap();
+    let report = inspect(space.path(), labels(), Selection::BudgetedSearch).unwrap();
+    let scan = inspect(space.path(), labels(), Selection::IndexScan).unwrap();
+    let edit = inspect(
+        space.path(),
+        labels(),
+        Selection::Changed {
+            page: "b.md".into(),
+            lines: None,
+        },
+    )
+    .unwrap();
     assert_eq!(flagged(&report), flagged(&scan), "{a} / {b}");
+    assert_eq!(flagged(&edit), flagged(&scan), "{a} / {b}");
     assert_eq!(fs::read_to_string(space.path().join("a.md")).unwrap(), a);
     assert_eq!(fs::read_to_string(space.path().join("b.md")).unwrap(), b);
     assert_eq!(fs::read_dir(space.path()).unwrap().count(), 2);
@@ -207,7 +217,7 @@ fn scan_includes_a_conflict_beyond_the_retrieval_budget() {
         )
         .unwrap();
     }
-    let report = inspect(space.path(), vec!["退款期限".into()], true).unwrap();
+    let report = inspect(space.path(), vec!["退款期限".into()], Selection::IndexScan).unwrap();
     assert_eq!(report.scanned_pages, Some(50));
     assert_eq!(report.retrieved_passages, 0);
     assert!(flagged(&report));
@@ -215,6 +225,12 @@ fn scan_includes_a_conflict_beyond_the_retrieval_budget() {
     assert_eq!(claims.len(), 50);
     assert_eq!(claims[49].citation, "policy-049.md#L8-L8");
     assert_eq!(claims[49].value, "14 天");
+
+    let review = changed(space.path(), "policy-049.md", Some("8-8")).unwrap();
+    assert_eq!(review.scanned_pages, Some(50));
+    assert_eq!(review.retrieved_passages, 0);
+    assert!(flagged(&review));
+    assert_eq!(review.comparisons[0].claims.len(), 50);
 }
 
 #[test]
@@ -222,4 +238,108 @@ fn another_page_must_participate_when_the_reference_contains_two_values() {
     let reference = policy("期限：7 天\n\n期限：14 天");
     assert!(!flagged(&check(&reference, "无", &["期限"])));
     assert!(flagged(&check(&reference, "期限：7 天", &["期限"])));
+}
+
+fn changed(root: &Path, page: &str, lines: Option<&str>) -> Result<Report, String> {
+    let mut args = vec!["--changed", page];
+    if let Some(lines) = lines {
+        args.extend(["--lines", lines]);
+    }
+    args.extend([root.to_str().unwrap(), "退款期限", "退款时限"]);
+    run(args.into_iter().map(String::from))
+}
+
+#[test]
+fn changed_lines_skip_old_disagreements_and_cite_both_sides() {
+    let space = tempfile::tempdir().unwrap();
+    let root = space.path();
+    let page = "售后 说明.md";
+    let proposed = "# Notes\r\n\r\n退款时限：14 天\r\n\r\n- **退款期限**：7 天\r\n";
+    fs::write(root.join(page), proposed).unwrap();
+    fs::write(
+        root.join("a.md"),
+        policy("退款期限：7 天\n\n退款期限：8 小时"),
+    )
+    .unwrap();
+    fs::write(root.join("b.md"), policy("退款期限：12 小时")).unwrap();
+    fs::write(root.join("other.md"), "退款时限：21 天").unwrap();
+
+    let same = changed(root, page, Some("5-5")).unwrap();
+    assert_eq!(same.comparisons.len(), 1);
+    assert_eq!(same.comparisons[0].outcome, Outcome::SameValue);
+    assert_eq!(same.comparisons[0].claims.len(), 2);
+
+    let report = changed(root, page, Some("2-3")).unwrap();
+    assert_eq!(report.scanned_pages, Some(4));
+    assert_eq!(report.retrieved_passages, 0);
+    assert_eq!(report.comparisons.len(), 1);
+    assert!(flagged(&report));
+    let claims = &report.comparisons[0].claims;
+    assert_eq!(claims.len(), 2);
+    assert_eq!(claims[0].citation, "a.md#L8-L8");
+    assert_eq!(claims[1].citation, "售后 说明.md#L3-L3");
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["selection"]["mode"], "changed");
+    assert_eq!(json["selection"]["page"], page);
+    assert_eq!(json["selection"]["lines"]["end"], 3);
+    assert!(changed(root, page, Some("1-1"))
+        .unwrap()
+        .comparisons
+        .is_empty());
+    assert!(flagged(&changed(root, page, None).unwrap()));
+    assert_eq!(fs::read_to_string(root.join(page)).unwrap(), proposed);
+}
+
+#[test]
+fn changed_page_cannot_verify_itself_or_borrow_ineligible_references() {
+    let space = tempfile::tempdir().unwrap();
+    let root = space.path();
+    fs::write(
+        root.join("edit.md"),
+        policy("退款期限：7 天\n\n退款期限：14 天"),
+    )
+    .unwrap();
+    for header in [
+        "verified: false",
+        "verified: true\nscope: other",
+        "verified: true\nstatus: retired",
+        "verified: true\nstale_after: 2000-01-01",
+        "verified: true\ngenerated: true",
+        "verified: true\nredirect_to: edit.md",
+    ] {
+        fs::write(
+            root.join("reference.md"),
+            format!("---\ntype: Policy\n{header}\n---\n\n退款期限：21 天"),
+        )
+        .unwrap();
+        let report = changed(root, "edit.md", None).unwrap();
+        assert_eq!(report.comparisons.len(), 1, "{header}");
+        assert_eq!(
+            report.comparisons[0].outcome,
+            Outcome::InsufficientEvidence,
+            "{header}"
+        );
+    }
+}
+
+#[test]
+fn rejects_missing_pages_and_invalid_or_out_of_bounds_ranges() {
+    let space = tempfile::tempdir().unwrap();
+    let root = space.path();
+    fs::write(root.join("edit.md"), "退款期限：7 天\n").unwrap();
+    for lines in ["", "0-1", "2-1", "1-2", "1", "1-x", "1-2-3"] {
+        assert!(changed(root, "edit.md", Some(lines)).is_err(), "{lines}");
+    }
+    for page in [
+        "missing.md",
+        "../edit.md",
+        root.join("edit.md").to_str().unwrap(),
+    ] {
+        assert!(
+            changed(root, page, None)
+                .unwrap_err()
+                .contains("not indexed"),
+            "{page}"
+        );
+    }
 }
