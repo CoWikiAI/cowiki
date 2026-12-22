@@ -52,6 +52,9 @@ export const editorTheme = EditorView.theme({
   // one --doc-gap across macOS CoreText and Linux FreeType/WebKitGTK, while
   // keeping body font-size so the caret matches normal text height.
   '.cm-lp-blank': { lineHeight: 'var(--doc-gap)', height: 'var(--doc-gap)' },
+  // Inactive empty lines at EOF add no height below the last block so inline
+  // editors match the reader's bottom edge; ArrowDown / focusEnd activate them.
+  '.cm-lp-blank-tail': { lineHeight: '0', height: '0', overflow: 'hidden', fontSize: '0' },
   // CodeMirror's caret helpers beside hidden markup must not make a line taller:
   // at 1em + vertical-align: middle, a 40px heading or 12px blank quote line
   // expands past the font's line-height (notably in WebKit). Sitting on the

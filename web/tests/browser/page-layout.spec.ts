@@ -319,13 +319,117 @@ test('typing on an empty journal section line does not jump on Home or on Esc ba
   expect(Math.abs(after.cursorHeight - before.cursorHeight), 'journal blank-line caret height jumped').toBeLessThan(1);
   expect(Math.abs(after.notesTop - before.notesTop), 'journal Notes heading jumped on typing 1').toBeLessThan(1);
 
-  // Exiting edit mode keeps the typed line and headings in the exact same place.
-  const editPos = await positions(page, 'main', ['Plan', '1', 'Notes', 'Review']);
+  // Exiting edit mode keeps the typed line, headings, and Recently edited in the exact same place.
+  const editPos = await positions(page, 'main', ['Plan', '1', 'Notes', 'Review', 'Recently edited']);
   await page.keyboard.press('Escape');
   await expect(page.locator('.cm-content')).toHaveCount(0);
-  const readPos = await positions(page, 'main', ['Plan', '1', 'Notes', 'Review']);
-  for (const marker of ['Plan', '1', 'Notes', 'Review']) {
+  const readPos = await positions(page, 'main', ['Plan', '1', 'Notes', 'Review', 'Recently edited']);
+  for (const marker of ['Plan', '1', 'Notes', 'Review', 'Recently edited']) {
     expect(Math.abs(readPos[marker][0] - editPos[marker][0]), `${marker} shifted sideways on Esc`).toBeLessThan(0.6);
     expect(Math.abs(readPos[marker][1] - editPos[marker][1]), `${marker} shifted vertically on Esc`).toBeLessThan(1);
   }
+});
+
+test('clicking Home journal to edit does not shift Recently edited for trailing newlines or any ending block', async ({ browser }) => {
+  const cases: Array<{ label: string; body: string; target: string; checkArrowDown?: boolean }> = [
+    {
+      label: 'default heading template with trailing newline',
+      body: '---\ntype: Journal\ntitle: "2026-12-22"\ndate: 2026-12-22\n---\n\n# Tuesday, December 22, 2026\n\n## Plan\n\n## Notes\n\n## Review\n',
+      target: 'Review',
+      checkArrowDown: true,
+    },
+    {
+      label: 'heading with two trailing newlines',
+      body: '# Tuesday, December 22, 2026\n\n## Plan\n\n## Notes\n\n## Review\n\n',
+      target: 'Review',
+    },
+    {
+      label: 'paragraph with trailing newline',
+      body: '# Tuesday, December 22, 2026\n\n## Plan\n\n## Notes\n\nClosing paragraph\n',
+      target: 'Closing paragraph',
+    },
+    {
+      label: 'paragraph without trailing newline',
+      body: '# Tuesday, December 22, 2026\n\n## Plan\n\n## Notes\n\nClosing paragraph',
+      target: 'Closing paragraph',
+    },
+    {
+      label: 'list without trailing newline',
+      body: '# Tuesday, December 22, 2026\n\n## Plan\n\n## Notes\n\n- Alpha item\n- Bravo item',
+      target: 'Bravo item',
+    },
+    {
+      label: 'blockquote with trailing newline',
+      body: '# Tuesday, December 22, 2026\n\n## Plan\n\n## Notes\n\n> Quoted line\n',
+      target: 'Quoted line',
+    },
+    {
+      label: 'horizontal rule with trailing newline',
+      body: '# Tuesday, December 22, 2026\n\n## Plan\n\n## Notes\n\n---\n',
+      target: 'Notes',
+    },
+  ];
+
+  for (const item of cases) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    try {
+      await page.clock.setFixedTime(new Date('2026-12-22T15:00:00'));
+      await setup(page, BODY, [['Daily/2026-12-22', item.body]]);
+      await page.goto(origin);
+      await page.locator('.journal-day-body').getByText(item.target).waitFor();
+
+      const readRecentTop = await page.locator('.home-recent').evaluate((el) => el.getBoundingClientRect().top);
+      await page.locator('.journal-day-body').getByText(item.target).click();
+      await expect(page.locator('.cm-content')).toBeVisible();
+
+      const editRecentTop = await page.locator('.home-recent').evaluate((el) => el.getBoundingClientRect().top);
+      expect(Math.abs(editRecentTop - readRecentTop), `${item.label}: Recently edited shifted on click`).toBeLessThan(1);
+
+      if (item.checkArrowDown) {
+        // Pressing ArrowDown from the final heading still enters the trailing empty line cleanly.
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.type('After review');
+        await expect(page.locator('.cm-line').nth(5)).toHaveText('After review');
+        // Undo typing and move back up onto Review: the trailing blank line collapses again.
+        await page.keyboard.press('ControlOrMeta+z');
+        await expect(page.locator('.cm-line').nth(5)).toHaveText('');
+        await page.keyboard.press('ArrowUp');
+        const backRecentTop = await page.locator('.home-recent').evaluate((el) => el.getBoundingClientRect().top);
+        expect(Math.abs(backRecentTop - readRecentTop), `${item.label}: Recently edited did not stay steady after leaving trailing line`).toBeLessThan(1);
+      }
+
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.cm-content')).toHaveCount(0);
+      const afterEscTop = await page.locator('.home-recent').evaluate((el) => el.getBoundingClientRect().top);
+      expect(Math.abs(afterEscTop - readRecentTop), `${item.label}: Recently edited shifted on Esc`).toBeLessThan(1);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('clicking a journal heading below the viewport midpoint on Home does not jump scroll position', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 650 });
+  await page.clock.setFixedTime(new Date('2026-12-22T15:00:00'));
+  const items = Array.from({ length: 12 }, (_, i) => `- Task item ${i + 1}`).join('\n');
+  const today = `# Tuesday, December 22, 2026\n\n## Plan\n\n${items}\n\n## Notes\n\nSome notes\n\n## Review\n`;
+  await setup(page, BODY, [['Daily/2026-12-22', today]]);
+  await page.goto(origin);
+  await page.getByRole('heading', { name: 'Review' }).waitFor();
+
+  const beforePos = await positions(page, 'main', ['Review', 'Recently edited']);
+  const beforeScrollTop = await page.evaluate(() => document.querySelector('.scroll-pane')!.scrollTop);
+  const beforeReviewViewportTop = await page.evaluate(() => Array.from(document.querySelectorAll('.journal-day-body h2')).at(-1)!.getBoundingClientRect().top);
+  expect(beforeReviewViewportTop).toBeGreaterThan(350);
+
+  await page.getByRole('heading', { name: 'Review' }).click();
+  await expect(page.locator('.cm-content')).toBeVisible();
+
+  const afterPos = await positions(page, 'main', ['Review', 'Recently edited']);
+  const afterScrollTop = await page.evaluate(() => document.querySelector('.scroll-pane')!.scrollTop);
+
+  expect(Math.abs(afterScrollTop - beforeScrollTop), 'Home scroll-pane jumped on click').toBeLessThan(1);
+  expect(Math.abs(afterPos['Review'][1] - beforePos['Review'][1]), 'Clicked Review heading jumped vertically').toBeLessThan(1);
+  expect(Math.abs(afterPos['Recently edited'][1] - beforePos['Recently edited'][1]), 'Recently edited shifted vertically').toBeLessThan(1);
 });

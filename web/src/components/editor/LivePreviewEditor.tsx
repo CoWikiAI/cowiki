@@ -27,6 +27,8 @@ export interface LivePreviewEditorProps {
   initialCursor?: number;
   /** Keep the caret's line this far below the top of the editor, as it was when clicked. */
   initialCursorTop?: number;
+  /** How to scroll `initialCursor` into view when `initialCursorTop` is omitted. */
+  initialCursorScroll?: 'center' | 'nearest';
   /** Focus left the editor for another part of the page (not another window). */
   onBlur?: () => void;
   /** Esc with nothing to close or deselect: stop editing. */
@@ -56,6 +58,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorHandle, LivePreview
   getPageSlugs,
   initialCursor,
   initialCursorTop,
+  initialCursorScroll = 'center',
   onBlur,
   onEscape,
   className,
@@ -174,7 +177,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorHandle, LivePreview
     if (anchor !== undefined) {
       view.dispatch({
         effects: EditorView.scrollIntoView(anchor, initialCursorTop === undefined
-          ? { y: 'center' }
+          ? { y: initialCursorScroll }
           : { y: 'start', yMargin: Math.max(0, initialCursorTop) }),
       });
     }

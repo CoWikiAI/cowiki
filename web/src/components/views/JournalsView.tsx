@@ -331,6 +331,7 @@ export function JournalDay({
             ref={editor}
             initialDoc={session.content}
             initialCursor={session.cursor}
+            initialCursorScroll="nearest"
             onDocChanged={(doc) => {
               latest.current = joinLeadingTitle(session.head, doc);
               dirtyInSession.current = true;

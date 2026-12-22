@@ -399,6 +399,23 @@ function buildDecorations(view: EditorView): Built {
     previous = block;
   }
 
+  // Trailing empty lines at EOF sit below every content line (and below any
+  // active empty typing line). Markdown readers ignore trailing newlines;
+  // collapsing inactive trailing blank lines keeps the editor's bottom edge
+  // aligned with the reader (preventing layout shift below inline journals)
+  // while leaving the real line intact for ArrowDown and focusEnd.
+  let trailingBlankFrom = doc.lines + 1;
+  if (doc.lines > 1) {
+    let n = doc.lines;
+    while (n > 1 && /^\s*$/.test(doc.line(n).text) && !activeEmptyLines.has(n)) {
+      trailingBlankFrom = n;
+      n--;
+    }
+    if (n === 1 && /^\s*$/.test(doc.line(1).text) && !activeEmptyLines.has(1)) {
+      trailingBlankFrom = doc.lines + 1;
+    }
+  }
+
   for (const { from, to } of view.visibleRanges) {
     // Blank lines, and list items hanging at their indent.
     for (let pos = from; pos <= to;) {
@@ -417,6 +434,8 @@ function buildDecorations(view: EditorView): Built {
                 lineDeco(line.from, 'cm-lp-tight');
               }
             }
+          } else if (isEmptyLine && line.number >= trailingBlankFrom) {
+            lineDeco(line.from, 'cm-lp-blank-tail');
           } else {
             lineDeco(line.from, 'cm-lp-blank');
           }

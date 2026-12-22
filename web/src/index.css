@@ -148,6 +148,10 @@ body {
 .prose h3 { font-size: var(--doc-h3-size); font-weight: 600; line-height: var(--doc-h3-line); margin: var(--doc-h3-above) 0 0; }
 .prose :is(h4, h5, h6) { font-size: var(--doc-h4-size); font-weight: 600; line-height: var(--doc-h4-line); margin: var(--doc-h4-above) 0 0; }
 .prose .doc-body > :first-child { margin-top: 0; }
+.prose .doc-body > :last-child,
+.prose .doc-body > :is(ul, ol):last-child > li:last-child > :last-child { margin-bottom: 0; }
+/* CodeMirror's .cm-lp-rule centres the 1px border in 25px (12px below). */
+.prose .doc-body > hr:last-child { margin-bottom: var(--doc-gap); }
 .prose p { margin: var(--doc-gap) 0; }
 .prose ul, .prose ol { margin: var(--doc-gap) 0; padding-left: var(--doc-indent); list-style: none; }
 .prose li :is(ul, ol) { margin: 0; }
@@ -258,6 +262,8 @@ input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; marg
 .tok-fn { color: var(--color-syntax-fn); }
 .tok-tag { color: var(--color-syntax-tag); }
 .prose blockquote { border-left: 3px solid var(--color-border); padding-left: 1rem; color: var(--color-text-secondary); margin: var(--doc-gap) 0; }
+.prose blockquote > :first-child { margin-top: 0; }
+.prose blockquote > :last-child { margin-bottom: 0; }
 
 /* Callouts (lib/callouts.ts), the same in the reader and the editor: a
    quote whose rule and title take the callout's colour, with lucide's icon
