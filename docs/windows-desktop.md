@@ -46,6 +46,14 @@ PowerShell wrappers, aliases, and WSL commands are not supported launchers.
 Their readiness error explains how to install a supported CLI. Merely listing
 an Agent in the UI does not imply that its vendor supports Windows.
 
+DeepSeek Harness is the one batch wrapper CoWiki resolves explicitly: its
+`dsh.cmd` is recognized and replaced with the bundled `DeepSeek Harness.exe`
+running in Node mode against `dsh-desktop-host\lib\cli.js`, so it never goes
+through cmd.exe. CoWiki also checks the standard per-user and Program Files
+DeepSeek Harness runtime CLI folders. DeepSeek Harness has no terminal profile
+in DSH Desktop and always works in an isolated Agent Change; see
+[deepseek-harness.md](deepseek-harness.md).
+
 CoWiki starts an Agent CLI and shows what that CLI reports. Accounts and
 subscriptions belong to the provider: Codex can refuse a country or region
 (`unsupported_country_region_territory`), and Kimi Code requires a Kimi Code

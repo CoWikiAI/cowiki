@@ -44,7 +44,8 @@ pub fn native_protocol(agent: AgentKind) -> Option<&'static str> {
         | AgentKind::OpenCode
         | AgentKind::Hermes
         | AgentKind::Cursor
-        | AgentKind::Kimi => Some("acp"),
+        | AgentKind::Kimi
+        | AgentKind::Deepseek => Some("acp"),
     }
 }
 
@@ -497,6 +498,15 @@ impl AgentRuntime {
         if native_protocol(request.agent).is_none() {
             return Err(format!(
                 "{} cannot run in the CoWiki sidebar yet. Choose another Agent.",
+                agent_display_name(request.agent)
+            ));
+        }
+        // DeepSeek Harness applies workspace writes without asking CoWiki for
+        // per-action approval. Keep its work inside an isolated Agent Change so
+        // every edit is reviewed before it reaches the Draft.
+        if request.agent == AgentKind::Deepseek && request.mode != AgentMode::Background {
+            return Err(format!(
+                "{} runs in an isolated Agent Change. Choose New Agent Change, review the result, then merge it into the Draft.",
                 agent_display_name(request.agent)
             ));
         }

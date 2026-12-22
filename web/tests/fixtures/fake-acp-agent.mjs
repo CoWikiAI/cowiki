@@ -26,6 +26,44 @@ const modes = (current) => ({
   currentModeId: current,
   availableModes: [{ id: 'default', name: 'Default' }, { id: 'bypassPermissions', name: 'Bypass' }],
 });
+// Shaped like DeepSeek Harness `dsh acp` (0.3.0-rc.4): models are a grouped
+// `configOptions` select and switching goes through `session/set_config_option`.
+const deepseekConfigOptions = (currentModel) => [
+  {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    currentValue: currentModel,
+    options: [
+      {
+        group: 'deepseek-official',
+        name: 'DeepSeek API',
+        options: [{ value: '["deepseek-official","deepseek-v4-flash"]', name: 'deepseek-v4-flash' }],
+      },
+      {
+        group: 'deepseek-account',
+        name: 'DeepSeek Account',
+        options: [
+          { value: '["deepseek-account","deepseek-flash"]', name: 'DeepSeek-V4.1-Flash' },
+          {
+            value: '["deepseek-account","deepseek-v4-pro"]',
+            name: 'DeepSeek-V4-Pro',
+            description: 'Stronger agentic coding, knowledge, and difficult reasoning.',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'reasoning_effort',
+    name: 'Reasoning effort',
+    category: 'thought_level',
+    type: 'select',
+    currentValue: 'high',
+    options: [{ value: 'off', name: 'Off' }, { value: 'high', name: 'High' }],
+  },
+];
 
 async function prompt(id, params) {
   const { sessionId } = params;
@@ -79,6 +117,18 @@ lines.on('line', async (line) => {
   const { id, method, params = {} } = message;
   switch (method) {
     case 'initialize':
+      if (scenario === 'deepseek') {
+        return send({ id, result: {
+          protocolVersion: 1,
+          agentInfo: { name: 'deepseek-harness-acp', version: '0.0.1' },
+          agentCapabilities: {
+            mcpCapabilities: { http: true },
+            promptCapabilities: { image: false, audio: false, embeddedContext: false },
+            sessionCapabilities: { close: {}, list: {}, resume: {} },
+          },
+          authMethods: [],
+        } });
+      }
       if (scenario === 'antigravity' || scenario === 'antigravity-signed-out') {
         return send({ id, result: {
           protocolVersion: 1,
@@ -119,6 +169,12 @@ lines.on('line', async (line) => {
         record({ method: '_test/hermes_env', prompt: process.env.HERMES_EPHEMERAL_SYSTEM_PROMPT });
       }
       sessions.add('acp-1');
+      if (scenario === 'deepseek') {
+        return send({ id, result: {
+          sessionId: 'acp-1',
+          configOptions: deepseekConfigOptions('["deepseek-official","deepseek-v4-flash"]'),
+        } });
+      }
       if (scenario === 'antigravity') {
         return send({ id, result: {
           sessionId: 'acp-1',
@@ -136,7 +192,15 @@ lines.on('line', async (line) => {
       return send({ id, result: { sessionId: 'acp-1', modes: modes(scenario === 'bypass' ? 'bypassPermissions' : 'default') } });
     case 'session/resume':
       if (!sessions.has(params.sessionId)) return send({ id, error: { code: -32002, message: 'Resource not found' } });
+      if (scenario === 'deepseek') {
+        return send({ id, result: { configOptions: deepseekConfigOptions('["deepseek-account","deepseek-v4-pro"]') } });
+      }
       return send({ id, result: { modes: modes('default') } });
+    case 'session/set_config_option':
+      if (scenario === 'deepseek') {
+        return send({ id, result: { configOptions: deepseekConfigOptions(params.value) } });
+      }
+      return send({ id, error: { code: -32601, message: 'fake does not implement session/set_config_option' } });
     case 'session/set_mode':
     case 'session/set_model':
     case 'session/close':

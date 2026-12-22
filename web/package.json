@@ -22,7 +22,7 @@
     "test:page-lineage-ui": "node --experimental-strip-types --test tests/page-lineage-ui.test.ts tests/page-lineage-panel.test.ts",
     "test:page-comments-ui": "node --experimental-strip-types --test tests/page-comments-ui.test.ts",
     "test:agent-terminal": "node --experimental-strip-types --test tests/agent-terminal.test.ts",
-    "test:native-agent": "node --experimental-strip-types --test tests/agent-session.test.ts tests/agent-api.test.ts",
+    "test:native-agent": "node --experimental-strip-types --test tests/agent-session.test.ts tests/agent-api.test.ts tests/deepseek-agent.test.ts",
     "test:agent-contract": "node --experimental-strip-types --test tests/agent-contract.test.ts",
     "test:okf-pages": "node --experimental-strip-types --test tests/okf-pages.test.ts",
     "test:start-page": "node --experimental-strip-types --test tests/start-page.test.ts",

@@ -46,8 +46,21 @@ pub fn launch_args(agent: AgentKind) -> Option<AcpLaunch> {
         AgentKind::Hermes => Some((vec!["acp"], vec![])),
         AgentKind::Cursor => Some((vec!["acp"], vec![])),
         AgentKind::Kimi => Some((vec!["acp"], vec![])),
+        // DeepSeek Harness ships an ACP v1 server; `dsh acp` is its profile
+        // entry point. The Windows launcher resolves `dsh.cmd` to bundled
+        // Electron in Node mode before these arguments are appended.
+        AgentKind::Deepseek => Some((vec!["acp"], vec![])),
         _ => None,
     }
+}
+
+/// Agents with a native system-prompt surface get CoWiki instructions there
+/// (Codex, Claude, Hermes, Antigravity). DeepSeek Harness's ACP server has no
+/// such surface, so its instructions travel as the leading text block of the
+/// first prompt in a provider session. The remaining ACP agents are tracked in
+/// issue #186 and keep their current behavior.
+fn prompt_instructions(agent: AgentKind) -> bool {
+    agent == AgentKind::Deepseek
 }
 
 pub fn initialize_params() -> Value {
@@ -141,6 +154,13 @@ struct AcpState {
     thought_item: Option<String>,
     approvals: HashMap<String, PendingPermission>,
     replaying: bool,
+    /// Config option that selects the model when the agent advertises
+    /// `configOptions` (DeepSeek Harness) instead of ACP `models`.
+    model_config_id: Option<String>,
+    /// CoWiki instructions still to travel as the leading text block of the
+    /// next prompt (DeepSeek Harness ACP has no system-prompt surface).
+    instructions: String,
+    instructions_sent: bool,
 }
 
 pub struct AcpProvider {
@@ -161,7 +181,14 @@ pub fn open(
     let provider = Arc::new(AcpProvider {
         label: label.clone(),
         rpc: OnceLock::new(),
-        state: Mutex::new(AcpState::default()),
+        state: Mutex::new(AcpState {
+            instructions: if prompt_instructions(config.agent) {
+                config.instructions.clone()
+            } else {
+                String::new()
+            },
+            ..AcpState::default()
+        }),
         sink: sink.clone(),
     });
     let mut launch = config.launch.clone();
@@ -263,7 +290,7 @@ fn handshake(
             }
         }
     };
-    let session_id = match resume {
+    let (session_id, session_result) = match resume {
         Some(session_id) => {
             let resumable = initialized
                 .pointer("/agentCapabilities/sessionCapabilities/resume")
@@ -303,7 +330,7 @@ fn handshake(
                 })
             })?;
             enforce_asking_mode(rpc, label, &session_id, &result)?;
-            (session_id, current_model(&result))
+            (session_id, result)
         }
         None => {
             let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers(config)});
@@ -319,22 +346,38 @@ fn handshake(
                 .ok_or_else(|| OpenError::Failed(format!("{label} did not return a session id")))?
                 .to_string();
             enforce_asking_mode(rpc, label, &session_id, &result)?;
-            (session_id, current_model(&result))
+            (session_id, result)
         }
     };
-    let (session_id, session_model) = session_id;
-    provider
-        .state
-        .lock()
-        .map_err(|_| OpenError::Failed("state unavailable".into()))?
-        .session_id = session_id.clone();
-    let mut model =
-        session_model.or_else(|| current_model(initialized.get("_meta").unwrap_or(&Value::Null)));
-    if let Some(chosen) = config.model.as_deref() {
+    // DeepSeek Harness selects its model through ACP `configOptions` rather
+    // than `session/set_model`. `session/resume` may omit the options when it
+    // has nothing new to report; its id is still `model` for that agent.
+    let model_config_id = config_model_option(&session_result)
+        .and_then(|option| option.get("id"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .or_else(|| (config.agent == AgentKind::Deepseek).then(|| "model".to_string()));
+    {
+        let mut state = provider
+            .state
+            .lock()
+            .map_err(|_| OpenError::Failed("state unavailable".into()))?;
+        state.session_id = session_id.clone();
+        state.model_config_id = model_config_id.clone();
+    }
+    let mut model = current_model(&session_result)
+        .or_else(|| current_model(initialized.get("_meta").unwrap_or(&Value::Null)));
+    // A chosen model wins. Otherwise DeepSeek Harness starts on its account
+    // route when one is offered (the shipped default needs an API key).
+    let chosen = config
+        .model
+        .clone()
+        .or_else(|| default_model_for(config.agent, &session_result));
+    if let Some(chosen) = chosen.as_deref() {
         if model.as_deref() != Some(chosen) {
-            set_session_model(rpc, &session_id, chosen).map_err(|error| {
-                OpenError::Failed(format!("{label} could not switch to {chosen}: {error}"))
-            })?;
+            set_session_model(rpc, &session_id, chosen, model_config_id.as_deref()).map_err(
+                |error| OpenError::Failed(format!("{label} could not switch to {chosen}: {error}")),
+            )?;
             model = Some(chosen.to_string());
         }
     }
@@ -342,16 +385,121 @@ fn handshake(
 }
 
 /// ACP reports the session's model under `models` (Grok also under
-/// `_meta.modelState` in `initialize`).
+/// `_meta.modelState` in `initialize`). Agents such as DeepSeek Harness expose
+/// it as a `configOptions` select instead.
 fn current_model(result: &Value) -> Option<String> {
     result
         .pointer("/models/currentModelId")
         .or_else(|| result.pointer("/modelState/currentModelId"))
         .and_then(Value::as_str)
+        .or_else(|| {
+            config_model_option(result)
+                .and_then(|option| option.get("currentValue"))
+                .and_then(Value::as_str)
+        })
         .map(ToOwned::to_owned)
 }
 
-fn set_session_model(rpc: &RpcProcess, session_id: &str, model: &str) -> Result<(), String> {
+/// The `configOptions` entry that selects the model (ACP config option
+/// category `model`; DeepSeek Harness uses id `model`).
+fn config_model_option(response: &Value) -> Option<&Value> {
+    response
+        .get("configOptions")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|option| {
+            option.get("category").and_then(Value::as_str) == Some("model")
+                || option.get("id").and_then(Value::as_str) == Some("model")
+        })
+}
+
+fn push_config_model_choice(
+    choices: &mut Vec<(String, String, Option<String>)>,
+    option: &Value,
+    group: Option<&str>,
+) {
+    let Some(value) = option.get("value").and_then(Value::as_str) else {
+        return;
+    };
+    let name = option.get("name").and_then(Value::as_str).unwrap_or(value);
+    let label = match group.filter(|group| !group.is_empty()) {
+        Some(group) => format!("{group} · {name}"),
+        None => name.to_string(),
+    };
+    let description = option
+        .get("description")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    choices.push((value.to_string(), label, description));
+}
+
+/// Flatten a `configOptions` model select into `(value, label, description)`.
+/// Grouped selects (provider groups in DeepSeek Harness) prefix the option
+/// with the group's display name; `value` is the opaque option string.
+fn config_model_choices(select: &Value) -> Vec<(String, String, Option<String>)> {
+    let mut choices = Vec::new();
+    for option in select
+        .get("options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(nested) = option.get("options").and_then(Value::as_array) {
+            let group = option
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| option.get("group").and_then(Value::as_str));
+            for choice in nested {
+                push_config_model_choice(&mut choices, choice, group);
+            }
+        } else {
+            push_config_model_choice(&mut choices, option, None);
+        }
+    }
+    choices
+}
+
+/// The model a fresh session should start with when the person did not pick
+/// one. DeepSeek Harness ships `deepseek-official` as its default, which needs
+/// a `DEEPSEEK_API_KEY`; when its signed-in account route is offered, prefer
+/// that route so a new session works out of the box. An already selected
+/// account model (for example after resume) is kept.
+pub fn default_model_for(agent: AgentKind, response: &Value) -> Option<String> {
+    if agent != AgentKind::Deepseek {
+        return current_model(response);
+    }
+    let select = config_model_option(response)?;
+    let current = select
+        .get("currentValue")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let is_account = |value: &str| value.to_ascii_lowercase().contains("account");
+    if current.as_deref().is_some_and(is_account) {
+        return current;
+    }
+    config_model_choices(select)
+        .into_iter()
+        .find(|(value, _, _)| is_account(value))
+        .map(|(value, _, _)| value)
+        .or(current)
+}
+
+fn set_session_model(
+    rpc: &RpcProcess,
+    session_id: &str,
+    model: &str,
+    config_id: Option<&str>,
+) -> Result<(), String> {
+    if let Some(config_id) = config_id {
+        return rpc
+            .request(
+                "session/set_config_option",
+                json!({"sessionId": session_id, "configId": config_id, "value": model}),
+                SESSION_TIMEOUT,
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+    }
     rpc.request(
         "session/set_model",
         json!({"sessionId": session_id, "modelId": model}),
@@ -361,9 +509,9 @@ fn set_session_model(rpc: &RpcProcess, session_id: &str, model: &str) -> Result<
     .map_err(|error| error.to_string())
 }
 
-/// The models an ACP agent reports on `session/new` (`models`, standard ACP)
-/// or on `initialize` (`_meta.modelState`, Grok), as
-/// `(id, name, description, is_current)`.
+/// The models an ACP agent reports on `session/new` (`models`, standard ACP),
+/// on `initialize` (`_meta.modelState`, Grok), or as a `configOptions` model
+/// select (DeepSeek Harness), as `(id, name, description, is_current)`.
 pub fn listed_models(response: &Value) -> Vec<(String, String, Option<String>, bool)> {
     let state = response
         .pointer("/models")
@@ -371,7 +519,7 @@ pub fn listed_models(response: &Value) -> Vec<(String, String, Option<String>, b
     let current = state
         .and_then(|state| state.get("currentModelId"))
         .and_then(Value::as_str);
-    state
+    let mut models = state
         .and_then(|state| state.get("availableModels"))
         .and_then(Value::as_array)
         .map(|models| {
@@ -391,9 +539,40 @@ pub fn listed_models(response: &Value) -> Vec<(String, String, Option<String>, b
                         Some(id) == current,
                     ))
                 })
-                .collect()
+                .collect::<Vec<_>>()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if models.is_empty() {
+        if let Some(select) = config_model_option(response) {
+            let current = select.get("currentValue").and_then(Value::as_str);
+            models = config_model_choices(select)
+                .into_iter()
+                .map(|(value, name, description)| {
+                    let is_current = Some(value.as_str()) == current;
+                    (value, name, description, is_current)
+                })
+                .collect();
+        }
+    }
+    models
+}
+
+/// `listed_models` with CoWiki's chosen default marked for the agent. For
+/// DeepSeek Harness the preferred route is the signed-in account rather than
+/// the shipped API-key default.
+pub fn listed_models_for(
+    agent: AgentKind,
+    response: &Value,
+) -> Vec<(String, String, Option<String>, bool)> {
+    let mut models = listed_models(response);
+    if let Some(default) = default_model_for(agent, response) {
+        if models.iter().any(|(id, ..)| id == &default) {
+            for model in &mut models {
+                model.3 = model.0 == default;
+            }
+        }
+    }
+    models
 }
 
 /// Optional human-readable account/tier label from an ACP handshake or session
@@ -801,18 +980,19 @@ impl AcpProvider {
 
 impl Provider for AcpProvider {
     fn set_model(&self, model: &str) -> Result<(), String> {
-        let session_id = self
-            .state
-            .lock()
-            .map_err(|_| "state unavailable".to_string())?
-            .session_id
-            .clone();
-        set_session_model(self.rpc()?, &session_id, model)
+        let (session_id, model_config_id) = {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| "state unavailable".to_string())?;
+            (state.session_id.clone(), state.model_config_id.clone())
+        };
+        set_session_model(self.rpc()?, &session_id, model, model_config_id.as_deref())
     }
 
     fn start_turn(&self, turn_id: &str, text: &str) -> Result<(), String> {
         let rpc = self.rpc()?.clone();
-        let session_id = {
+        let (session_id, prompt) = {
             let mut state = self
                 .state
                 .lock()
@@ -823,18 +1003,26 @@ impl Provider for AcpProvider {
             state.turn = Some(turn_id.to_string());
             state.message_item = None;
             state.thought_item = None;
-            state.session_id.clone()
+            let mut prompt = Vec::new();
+            if !state.instructions.trim().is_empty() && !state.instructions_sent {
+                prompt.push(json!({"type": "text", "text": state.instructions}));
+            }
+            prompt.push(json!({"type": "text", "text": text}));
+            (state.session_id.clone(), prompt)
         };
         self.emit(ProviderEvent::TurnStarted {
             turn_id: turn_id.to_string(),
         });
         let result = rpc.request(
             "session/prompt",
-            json!({"sessionId": session_id, "prompt": [{"type": "text", "text": text}]}),
+            json!({"sessionId": session_id, "prompt": prompt}),
             PROMPT_TIMEOUT,
         );
         if let Ok(mut state) = self.state.lock() {
             state.turn = None;
+            if result.is_ok() {
+                state.instructions_sent = true;
+            }
         }
         self.cancel_pending();
         let (outcome, error) = match &result {

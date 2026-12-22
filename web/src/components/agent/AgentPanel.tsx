@@ -73,6 +73,7 @@ type Translate = (key: TranslationKey, vars?: Record<string, string | number>) =
 const handledRequests = new Set<string>();
 
 const agentName = (agent: AgentKind) => agentDefinition(agent).displayName;
+const agentIsIsolated = (agent: AgentKind) => agentDefinition(agent).isolated;
 
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -185,6 +186,16 @@ const RECENT_ON_NEW = 5;
 function listedModel(models: readonly ModelOption[] | undefined, model: string | null | undefined): string | null {
   return model && models?.some((option) => option.id === model) ? model : null;
 }
+/** A closed Agent Change keeps showing the model it ran with. Agent ids such
+ * as DeepSeek Harness's config-option value are opaque, so prefer the label
+ * the Agent listed for that id. */
+function ClosedModelLabel({ models, model }: { models: readonly ModelOption[]; model: string }) {
+  return (
+    <span className="min-w-0 truncate">
+      {models.find((option) => option.id === model)?.name ?? model}
+    </span>
+  );
+}
 
 export function AgentPanel({
   spaceSlug,
@@ -216,13 +227,16 @@ export function AgentPanel({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [composingNew, setComposingNew] = useState(false);
   const [draftAgent, setDraftAgent] = useState<AgentKind>(defaultAgent);
-  const [draftMode, setDraftMode] = useState<AgentMode>('live');
+  const [draftMode, setDraftMode] = useState<AgentMode>(() => (
+    agentIsIsolated(defaultAgent) ? 'background' : 'live'
+  ));
   const [draftModel, setDraftModel] = useState<string | null>(() => agentModels?.[defaultAgent] ?? null);
   const lastDefaultAgent = useRef<AgentKind>(defaultAgent);
   useEffect(() => {
     if (lastDefaultAgent.current === defaultAgent) return;
     lastDefaultAgent.current = defaultAgent;
     setDraftAgent(defaultAgent);
+    setDraftMode(agentIsIsolated(defaultAgent) ? 'background' : 'live');
     setDraftModel(agentModels?.[defaultAgent] ?? null);
   }, [agentModels, defaultAgent]);
   const [showHistory, setShowHistory] = useState(false);
@@ -282,12 +296,15 @@ export function AgentPanel({
       return null;
     }
     const model = listedModel(state.models, pick === undefined ? agentModels?.[agent] : pick);
+    // Isolation-required Agents always work in an Agent Change, even when a
+    // caller asks for the live Draft.
+    const effectiveMode: AgentMode = agentIsIsolated(agent) ? 'background' : mode;
     let boundChange = changeId ?? null;
-    if (mode === 'background' && !boundChange) {
+    if (effectiveMode === 'background' && !boundChange) {
       const change = await createLocalAgentChange(spaceSlug, title, agentName(agent));
       boundChange = change.id;
     }
-    const snapshot = await agentApi.create({ spaceSlug, mode, changeId: boundChange, agent, title, model });
+    const snapshot = await agentApi.create({ spaceSlug, mode: effectiveMode, changeId: boundChange, agent, title, model });
     setSelectedId(snapshot.sessionId);
     setComposingNew(false);
     setShowHistory(false);
@@ -399,7 +416,9 @@ export function AgentPanel({
   };
 
   const newSession = (mode: AgentMode) => {
-    setDraftMode(mode);
+    // Isolation-required Agents always start in an Agent Change, including
+    // when the person uses the header's default New session action.
+    setDraftMode(agentIsIsolated(draftAgent) ? 'background' : mode);
     setSelectedId(null);
     setComposingNew(true);
     setShowHistory(false);
@@ -408,6 +427,7 @@ export function AgentPanel({
 
   const activeBusy = active ? isBusy(active.status) : false;
   const recent = ordered.slice(0, RECENT_ON_NEW);
+
 
   return (
     <aside className={cn('flex h-full min-w-0 flex-col border-l border-border bg-bg', className)} aria-label={t('Agent')}>
@@ -441,7 +461,9 @@ export function AgentPanel({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-60">
-            <DropdownMenuItem onSelect={() => newSession('live')}><Bot /> {t('New session in Current Draft')}</DropdownMenuItem>
+            {!agentIsIsolated(draftAgent) && (
+              <DropdownMenuItem onSelect={() => newSession('live')}><Bot /> {t('New session in Current Draft')}</DropdownMenuItem>
+            )}
             <DropdownMenuItem onSelect={() => newSession('background')}><GitBranch /> {t('New Agent Change')}</DropdownMenuItem>
             {active?.changeId && onOpenChanges && (
               <DropdownMenuItem onSelect={() => onOpenChanges(active.changeId!)}><GitCompare /> {t('View changes')}</DropdownMenuItem>
@@ -498,7 +520,7 @@ export function AgentPanel({
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="shrink-0 text-text-secondary">{agentName(active.provider)}</span>
                 {active.closed ? (
-                  active.model && <span className="min-w-0 truncate">{active.model}</span>
+                  active.model && <ClosedModelLabel models={activeModels} model={active.model} />
                 ) : (
                   <ModelPicker models={activeModels} value={active.requestedModel ?? null} reported={active.model} onChange={changeModel} />
                 )}
@@ -525,8 +547,10 @@ export function AgentPanel({
                 <Select
                   value={draftAgent}
                   onValueChange={(value) => {
-                    setDraftAgent(value as AgentKind);
-                    setDraftModel(agentModels?.[value as AgentKind] ?? null);
+                    const next = value as AgentKind;
+                    setDraftAgent(next);
+                    setDraftModel(agentModels?.[next] ?? null);
+                    if (agentIsIsolated(next)) setDraftMode('background');
                     setFeedback(null);
                   }}
                 >
@@ -540,29 +564,35 @@ export function AgentPanel({
               </div>
               <fieldset className="flex flex-col gap-1.5">
                 <legend className="mb-1.5 text-meta font-medium text-text-secondary">{t('Where it works')}</legend>
-                <div className="grid grid-cols-2 gap-0.5 rounded-lg bg-bg-secondary p-0.5 ring-1 ring-inset ring-border-soft" role="radiogroup" aria-label={t('Where it works')}>
-                  {(['live', 'background'] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      role="radio"
-                      aria-checked={draftMode === mode}
-                      className={cn(
-                        'h-7 rounded-md px-2 text-meta transition-colors',
-                        draftMode === mode
-                          ? 'bg-panel font-medium text-text shadow-[var(--shadow-chip)] ring-1 ring-border'
-                          : 'text-text-tertiary hover:text-text-secondary',
-                      )}
-                      onClick={() => setDraftMode(mode)}
-                    >
-                      {mode === 'live' ? t('Current Draft') : t('New Agent Change')}
-                    </button>
-                  ))}
-                </div>
+                {agentIsIsolated(draftAgent) ? (
+                  <div className="flex h-7 items-center rounded-md bg-bg-secondary px-2 text-meta font-medium text-text ring-1 ring-inset ring-border-soft">
+                    {t('New Agent Change')}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-0.5 rounded-lg bg-bg-secondary p-0.5 ring-1 ring-inset ring-border-soft" role="radiogroup" aria-label={t('Where it works')}>
+                    {(['live', 'background'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="radio"
+                        aria-checked={draftMode === mode}
+                        className={cn(
+                          'h-7 rounded-md px-2 text-meta transition-colors',
+                          draftMode === mode
+                            ? 'bg-panel font-medium text-text shadow-[var(--shadow-chip)] ring-1 ring-border'
+                            : 'text-text-tertiary hover:text-text-secondary',
+                        )}
+                        onClick={() => setDraftMode(mode)}
+                      >
+                        {mode === 'live' ? t('Current Draft') : t('New Agent Change')}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <p className="text-meta leading-[1.5] text-text-tertiary">
-                  {draftMode === 'live'
-                    ? t('Edits your Draft directly.')
-                    : t('Works on a separate copy. You review the result before it reaches your Draft.')}
+                  {agentIsIsolated(draftAgent) || draftMode === 'background'
+                    ? t('Works on a separate copy. You review the result before it reaches your Draft.')
+                    : t('Edits your Draft directly.')}
                 </p>
               </fieldset>
               <div className="border-t border-border-soft pt-3">

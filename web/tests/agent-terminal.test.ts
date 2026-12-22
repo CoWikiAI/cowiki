@@ -30,6 +30,7 @@ test('maps the supported agents to their local CLI command', () => {
   assert.equal(agentInitialCommand('hermes'), 'hermes');
   assert.equal(agentInitialCommand('cursor'), 'cursor-agent');
   assert.equal(agentInitialCommand('kimi'), 'kimi');
+  assert.equal(agentInitialCommand('deepseek'), 'dsh');
 });
 
 test('uses human-readable names for the selected default agent', () => {
@@ -41,6 +42,7 @@ test('uses human-readable names for the selected default agent', () => {
   assert.equal(agentDisplayName('hermes'), 'Hermes Agent');
   assert.equal(agentDisplayName('cursor'), 'Cursor');
   assert.equal(agentDisplayName('kimi'), 'Kimi');
+  assert.equal(agentDisplayName('deepseek'), 'DeepSeek Harness');
 });
 
 test('normalizes terminal dimensions to the PTY contract', () => {

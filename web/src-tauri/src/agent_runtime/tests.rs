@@ -448,6 +448,62 @@ fn listed_models_come_only_from_the_agent() {
         .as_deref(),
         Some("Google AI Ultra")
     );
+    let deepseek = serde_json::json!({"configOptions": [
+        {"id": "model", "name": "Model", "category": "model", "type": "select",
+         "currentValue": "[\"deepseek-official\",\"deepseek-v4-flash\"]",
+         "options": [
+            {"group": "deepseek-official", "name": "DeepSeek API", "options": [
+                {"value": "[\"deepseek-official\",\"deepseek-v4-flash\"]", "name": "deepseek-v4-flash"}
+            ]},
+            {"group": "deepseek-account", "name": "DeepSeek Account", "options": [
+                {"value": "[\"deepseek-account\",\"deepseek-flash\"]", "name": "DeepSeek-V4.1-Flash"},
+                {"value": "[\"deepseek-account\",\"deepseek-v4-pro\"]", "name": "DeepSeek-V4-Pro", "description": "Stronger"}
+            ]}
+         ]},
+        {"id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select", "currentValue": "high", "options": [{"value": "high", "name": "High"}]}
+    ]});
+    let deepseek_models = super::acp::listed_models(&deepseek);
+    assert_eq!(deepseek_models.len(), 3);
+    assert_eq!(
+        deepseek_models[0].1, "DeepSeek API · deepseek-v4-flash",
+        "grouped options are flattened with their group name"
+    );
+    assert!(
+        deepseek_models[0].3,
+        "the shipped current value is initially current"
+    );
+    assert_eq!(deepseek_models[2].1, "DeepSeek Account · DeepSeek-V4-Pro");
+    assert_eq!(deepseek_models[2].2.as_deref(), Some("Stronger"));
+    let account_default = super::acp::listed_models_for(AgentKind::Deepseek, &deepseek);
+    assert!(
+        account_default[1].3,
+        "the account route is the preferred default: {account_default:?}"
+    );
+    assert!(!account_default[0].3);
+    assert_eq!(
+        super::acp::default_model_for(AgentKind::Deepseek, &deepseek).as_deref(),
+        Some("[\"deepseek-account\",\"deepseek-flash\"]")
+    );
+    let already_account = serde_json::json!({"configOptions": [{
+        "id": "model", "category": "model", "type": "select",
+        "currentValue": "[\"deepseek-account\",\"deepseek-v4-pro\"]",
+        "options": [
+            {"group": "deepseek-official", "name": "DeepSeek API", "options": [
+                {"value": "[\"deepseek-official\",\"deepseek-v4-flash\"]", "name": "deepseek-v4-flash"}
+            ]},
+            {"group": "deepseek-account", "name": "DeepSeek Account", "options": [
+                {"value": "[\"deepseek-account\",\"deepseek-flash\"]", "name": "DeepSeek-V4.1-Flash"},
+                {"value": "[\"deepseek-account\",\"deepseek-v4-pro\"]", "name": "DeepSeek-V4-Pro"}
+            ]}
+        ]
+    }]});
+    assert_eq!(
+        super::acp::default_model_for(AgentKind::Deepseek, &already_account).as_deref(),
+        Some("[\"deepseek-account\",\"deepseek-v4-pro\"]"),
+        "an already selected account model is kept"
+    );
+    assert!(super::acp::listed_models_for(AgentKind::Deepseek, &already_account)[2].3);
+
     assert!(
         codex_models(&serde_json::json!({})).is_empty()
             && claude_models(&serde_json::json!({})).is_empty()
@@ -873,6 +929,7 @@ fn sessions_are_bound_to_their_space_and_change() {
         AgentKind::Hermes,
         AgentKind::Cursor,
         AgentKind::Kimi,
+        AgentKind::Deepseek,
     ] {
         assert!(
             super::registry::native_protocol(agent).is_some(),
@@ -889,6 +946,10 @@ fn sessions_are_bound_to_their_space_and_change() {
     );
     assert_eq!(
         super::acp::launch_args(AgentKind::Kimi),
+        Some((vec!["acp"], vec![]))
+    );
+    assert_eq!(
+        super::acp::launch_args(AgentKind::Deepseek),
         Some((vec!["acp"], vec![]))
     );
     assert!(harness
@@ -989,6 +1050,108 @@ fn hermes_acp_receives_ephemeral_system_prompt() {
 }
 
 #[test]
+fn deepseek_harness_rejects_current_draft_sessions() {
+    let harness = Harness::new("deepseek");
+    let error = harness
+        .runtime
+        .create_session(CreateSession {
+            space_slug: harness.space.clone(),
+            mode: AgentMode::Live,
+            change_id: None,
+            agent: AgentKind::Deepseek,
+            title: None,
+            model: None,
+        })
+        .unwrap_err();
+    assert!(
+        error.contains("isolated Agent Change"),
+        "DeepSeek Harness must stay inside an Agent Change: {error}"
+    );
+}
+
+#[test]
+fn deepseek_harness_defaults_to_the_account_model_and_sends_space_instructions() {
+    let harness = Harness::new("deepseek");
+    let change = harness
+        .engine
+        .create_agent_change(&harness.space, "DeepSeek Harness")
+        .unwrap();
+    let id = harness.create(AgentKind::Deepseek, AgentMode::Background, Some(&change.id));
+    harness.runtime.send(&id, "hi").unwrap();
+    let first = harness.wait(&id, "the DeepSeek Harness turn", |snapshot| {
+        snapshot.status == AgentStatus::Idle && assistant_text(snapshot).contains("from ACP")
+    });
+    assert_eq!(first.mode, AgentMode::Background);
+    assert_eq!(first.requested_model, None);
+    assert_eq!(
+        first.model.as_deref(),
+        Some("[\"deepseek-account\",\"deepseek-flash\"]"),
+        "a fresh DeepSeek Harness session starts on the signed-in account route"
+    );
+    let selects = harness.sent("session/set_config_option");
+    assert_eq!(selects.len(), 1, "the DSH default model is applied once");
+    assert_eq!(selects[0]["params"]["configId"], "model");
+    assert_eq!(
+        selects[0]["params"]["value"],
+        "[\"deepseek-account\",\"deepseek-flash\"]"
+    );
+    assert!(
+        harness.sent("session/set_model").is_empty(),
+        "DeepSeek Harness switches models through configOptions only"
+    );
+    let prompts = harness.sent("session/prompt");
+    assert_eq!(prompts.len(), 1);
+    let blocks = prompts[0]["params"]["prompt"].as_array().unwrap();
+    assert_eq!(
+        blocks.len(),
+        2,
+        "instructions lead the first prompt: {blocks:?}"
+    );
+    let instructions = blocks[0]["text"].as_str().unwrap_or_default();
+    assert!(instructions.contains("Markdown files are the source of truth"));
+    assert!(instructions.contains("Only edit files in this worktree"));
+    assert_eq!(blocks[1]["text"], "hi");
+
+    harness.runtime.send(&id, "again").unwrap();
+    harness.wait(&id, "the second DeepSeek Harness turn", |snapshot| {
+        snapshot.status == AgentStatus::Idle
+            && assistant_text(snapshot).matches("from ACP").count() >= 2
+    });
+    let prompts = harness.sent("session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(
+        prompts[1]["params"]["prompt"].as_array().unwrap().len(),
+        1,
+        "the Space instructions are not repeated on later turns"
+    );
+
+    harness
+        .runtime
+        .set_model(
+            &id,
+            Some("[\"deepseek-account\",\"deepseek-v4-pro\"]".into()),
+        )
+        .unwrap();
+    harness.runtime.send(&id, "third").unwrap();
+    harness.wait(&id, "the third DeepSeek Harness turn", |snapshot| {
+        snapshot.status == AgentStatus::Idle
+            && assistant_text(snapshot).matches("from ACP").count() >= 3
+    });
+    let selects = harness.sent("session/set_config_option");
+    assert_eq!(
+        selects.len(),
+        2,
+        "changing the model uses set_config_option"
+    );
+    assert_eq!(selects[1]["params"]["configId"], "model");
+    assert_eq!(
+        selects[1]["params"]["value"],
+        "[\"deepseek-account\",\"deepseek-v4-pro\"]"
+    );
+    assert!(harness.sent("session/set_model").is_empty());
+}
+
+#[test]
 fn acp_probe_discovers_session_models_closes_probe_session_and_detects_signed_out() {
     use super::auth::{probe_acp_rpc, NativeReadiness, NativeStatus};
     use super::rpc::{Framing, LaunchSpec, RpcProcess};
@@ -1074,6 +1237,44 @@ fn acp_probe_discovers_session_models_closes_probe_session_and_detects_signed_ou
         .as_deref()
         .unwrap_or_default()
         .contains("not signed in"));
+
+    let log_deepseek = temp.path().join("probe-deepseek.log");
+    let rpc_deepseek = spawn_fake("deepseek", &log_deepseek);
+    let deepseek = probe_acp_rpc(
+        AgentKind::Deepseek,
+        "DeepSeek Harness",
+        &rpc_deepseek,
+        &[],
+        &probe_cwd,
+        NativeReadiness {
+            agent: AgentKind::Deepseek,
+            ..base_for_terminal.clone()
+        },
+    );
+    let _ = rpc_deepseek.shutdown(Duration::from_millis(500));
+    assert_eq!(deepseek.status, NativeStatus::Available);
+    assert!(!deepseek.can_sign_in);
+    assert_eq!(
+        deepseek.models.len(),
+        3,
+        "grouped configOptions become models"
+    );
+    let preferred = deepseek
+        .models
+        .iter()
+        .find(|model| model.is_default)
+        .expect("one model is marked as the default");
+    assert_eq!(preferred.id, "[\"deepseek-account\",\"deepseek-flash\"]");
+    assert_eq!(preferred.name, "DeepSeek Account · DeepSeek-V4.1-Flash");
+    assert!(deepseek
+        .models
+        .iter()
+        .any(|model| model.name == "DeepSeek Account · DeepSeek-V4-Pro"));
+    let deepseek_log = std::fs::read_to_string(&log_deepseek).unwrap_or_default();
+    assert!(
+        deepseek_log.contains("\"session/close\""),
+        "the probe should close its temporary DeepSeek Harness session: {deepseek_log}"
+    );
 
     let log_terminal = temp.path().join("probe-terminal.log");
     let rpc_terminal = spawn_fake("terminal-auth-signed-out", &log_terminal);

@@ -1,14 +1,17 @@
-export type AgentKind = 'codex' | 'claude' | 'grok' | 'antigravity' | 'opencode' | 'hermes' | 'cursor' | 'kimi';
+export type AgentKind = 'codex' | 'claude' | 'deepseek' | 'grok' | 'antigravity' | 'opencode' | 'hermes' | 'cursor' | 'kimi';
 
 type AgentDefinition = {
   displayName: string;
   providerName: string;
   command: string;
+  /** Whether work must stay in an isolated Agent Change for manual review. */
+  isolated: boolean;
 };
 
 export const SUPPORTED_AGENTS: readonly AgentKind[] = [
   'codex',
   'claude',
+  'deepseek',
   'antigravity',
   'grok',
   'opencode',
@@ -18,14 +21,15 @@ export const SUPPORTED_AGENTS: readonly AgentKind[] = [
 ];
 
 const AGENT_DEFINITIONS: Record<AgentKind, AgentDefinition> = {
-  codex: { displayName: 'Codex', providerName: 'OpenAI', command: 'codex' },
-  claude: { displayName: 'Claude Code', providerName: 'Anthropic', command: 'claude' },
-  antigravity: { displayName: 'Antigravity CLI', providerName: 'Google', command: 'agy' },
-  grok: { displayName: 'Grok', providerName: 'xAI', command: 'grok' },
-  opencode: { displayName: 'OpenCode', providerName: 'Open source', command: 'opencode' },
-  hermes: { displayName: 'Hermes Agent', providerName: 'Nous Research', command: 'hermes' },
-  cursor: { displayName: 'Cursor', providerName: 'Cursor', command: 'cursor-agent' },
-  kimi: { displayName: 'Kimi', providerName: 'Moonshot', command: 'kimi' },
+  codex: { displayName: 'Codex', providerName: 'OpenAI', command: 'codex', isolated: false },
+  claude: { displayName: 'Claude Code', providerName: 'Anthropic', command: 'claude', isolated: false },
+  deepseek: { displayName: 'DeepSeek Harness', providerName: 'DeepSeek', command: 'dsh', isolated: true },
+  antigravity: { displayName: 'Antigravity CLI', providerName: 'Google', command: 'agy', isolated: false },
+  grok: { displayName: 'Grok', providerName: 'xAI', command: 'grok', isolated: false },
+  opencode: { displayName: 'OpenCode', providerName: 'Open source', command: 'opencode', isolated: false },
+  hermes: { displayName: 'Hermes Agent', providerName: 'Nous Research', command: 'hermes', isolated: false },
+  cursor: { displayName: 'Cursor', providerName: 'Cursor', command: 'cursor-agent', isolated: false },
+  kimi: { displayName: 'Kimi', providerName: 'Moonshot', command: 'kimi', isolated: false },
 };
 
 export function isAgentKind(value: unknown): value is AgentKind {
