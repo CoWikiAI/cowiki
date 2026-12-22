@@ -1,5 +1,5 @@
 //! Offline experiment for #169. Compare one explicitly named field across
-//! retrieved passages. See README.md for the supported forms and limitations.
+//! retrieved passages or all indexed pages. See README.md for the supported forms and limitations.
 use cowiki_knowledge::{embeddings::LocalHashProjectionEmbedder, knowledge_index as index, okf};
 use pulldown_cmark::{Event, Parser, Tag};
 use rusqlite::{params, Connection};
@@ -30,16 +30,23 @@ enum Outcome {
 }
 
 fn compare(claims: &[Claim]) -> Outcome {
-    let mut outcome = Outcome::InsufficientEvidence;
-    for reference in claims.iter().filter(|claim| claim.verified) {
-        for other in claims.iter().filter(|claim| claim.path != reference.path) {
-            if other.normalized != reference.normalized {
-                return Outcome::PossibleConflict;
-            }
-            outcome = Outcome::SameValue;
-        }
+    let Some(reference) = claims.iter().find(|claim| claim.verified) else {
+        return Outcome::InsufficientEvidence;
+    };
+    if !claims.iter().any(|claim| claim.path != reference.path) {
+        return Outcome::InsufficientEvidence;
     }
-    outcome
+    // Verification applies to the entire page. If a second value is on the
+    // reference page itself, at least one of its values must disagree with
+    // the other page. Avoid comparing every pair of pages in a full scan.
+    if claims
+        .iter()
+        .any(|claim| claim.normalized != reference.normalized)
+    {
+        Outcome::PossibleConflict
+    } else {
+        Outcome::SameValue
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -54,6 +61,8 @@ struct Comparison {
 #[serde(rename_all = "camelCase")]
 struct Report {
     fields: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scanned_pages: Option<usize>,
     retrieved_passages: usize,
     comparisons: Vec<Comparison>,
 }
@@ -212,13 +221,13 @@ fn field_lines<'a>(markdown: &'a str, fields: &[String]) -> Vec<(usize, &'a str,
     lines
 }
 
-fn inspect(root: &Path, fields: Vec<String>) -> Result<Report, String> {
+fn inspect(root: &Path, fields: Vec<String>, scan: bool) -> Result<Report, String> {
     if !root.is_dir()
         || !(1..=8).contains(&fields.len())
         || fields.iter().any(|field| field.trim().is_empty())
     {
         return Err(
-            "Usage: field_conflicts <Space directory> <field> [equivalent field ...] (1–8 names)"
+            "Usage: field_conflicts [--scan] <Space directory> <field> [equivalent field ...] (1–8 names)"
                 .into(),
         );
     }
@@ -231,63 +240,79 @@ fn inspect(root: &Path, fields: Vec<String>) -> Result<Report, String> {
     // stable source order even when two aliases retrieve the same passage.
     type ClaimsByLocation = BTreeMap<(String, usize), Claim>;
     let mut groups: BTreeMap<(String, String), ClaimsByLocation> = BTreeMap::new();
-    // Obtain the scope, line span and source from the same in-memory snapshot
-    // as retrieval. No second read from a potentially edited file.
-    let mut source = db
-        .prepare(
-            "SELECT u.scope, u.line_start, u.line_end, p.body
-             FROM knowledge_units u JOIN indexed_pages p
-               ON p.space_id = u.space_id AND p.path = u.page_path
-             WHERE u.space_id = ?1 AND u.unit_id = ?2",
-        )
-        .map_err(|e| e.to_string())?;
-    for field in &fields {
-        let hits = index::hybrid_search_with_embedder(
-            &db,
-            SPACE,
-            root,
-            field.trim(),
-            &Default::default(),
-            &embedder,
-        )?;
-        for hit in hits.evidence {
-            if !seen.insert(hit.unit_id.clone())
-                || hit.status != "active"
-                || hit.is_stale
-                || hit
-                    .stale_after
-                    .as_deref()
-                    .is_some_and(|date| !okf::valid_iso_date(date))
-                || hit.redirect_to.is_some()
-            {
+    // Both modes read the same in-memory snapshot and apply the same policy
+    // rules. Scan visits each indexed page once, independent of search rank.
+    let today = okf::utc_today_iso();
+    let mut collect = |path: &str, md: &str, lines: std::ops::RangeInclusive<usize>| {
+        let meta = okf::parse_metadata(md);
+        if meta.status != "active"
+            || meta.is_stale_as_of(Some(&today))
+            || meta
+                .stale_after
+                .as_deref()
+                .is_some_and(|date| !okf::valid_iso_date(date))
+            || meta.redirect_to.is_some()
+        {
+            return;
+        }
+        for (line, name, value) in field_lines(md, &fields) {
+            if !lines.contains(&line) {
                 continue;
             }
-            let (scope, start, end, md): (String, usize, usize, String) = source
-                .query_row(params![SPACE, hit.unit_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                })
-                .map_err(|e| e.to_string())?;
-            for (line, name, value) in field_lines(&md, &fields) {
-                if !(start..=end).contains(&line) {
+            let Some((kind, normalized)) = parse_value(value) else {
+                continue;
+            };
+            groups
+                .entry((meta.scope.clone(), kind.into()))
+                .or_default()
+                .insert(
+                    (path.to_string(), line),
+                    Claim {
+                        citation: format!("{path}#L{line}-L{line}"),
+                        field: name.into(),
+                        value: value.into(),
+                        normalized,
+                        verified: meta.is_human_verified(),
+                        path: path.to_string(),
+                    },
+                );
+        }
+    };
+    let mut scanned_pages = None;
+    if scan {
+        let mut stmt = db
+            .prepare("SELECT path, body FROM indexed_pages WHERE space_id = ?1 ORDER BY path")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt.query([SPACE]).map_err(|e| e.to_string())?;
+        let mut count = 0;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let path: String = row.get(0).map_err(|e| e.to_string())?;
+            let md: String = row.get(1).map_err(|e| e.to_string())?;
+            collect(&path, &md, 1..=usize::MAX);
+            count += 1;
+        }
+        scanned_pages = Some(count);
+    } else {
+        let mut source = db
+            .prepare("SELECT body FROM indexed_pages WHERE space_id = ?1 AND path = ?2")
+            .map_err(|e| e.to_string())?;
+        for field in &fields {
+            let hits = index::hybrid_search_with_embedder(
+                &db,
+                SPACE,
+                root,
+                field.trim(),
+                &Default::default(),
+                &embedder,
+            )?;
+            for hit in hits.evidence {
+                if !seen.insert(hit.unit_id) {
                     continue;
                 }
-                let Some((kind, normalized)) = parse_value(value) else {
-                    continue;
-                };
-                groups
-                    .entry((scope.clone(), kind.into()))
-                    .or_default()
-                    .insert(
-                        (hit.page_path.clone(), line),
-                        Claim {
-                            citation: format!("{}#L{line}-L{line}", hit.page_path),
-                            field: name.into(),
-                            value: value.into(),
-                            normalized,
-                            verified: hit.verified || hit.trust_tier == "human_verified",
-                            path: hit.page_path.clone(),
-                        },
-                    );
+                let md: String = source
+                    .query_row(params![SPACE, hit.page_path], |row| row.get(0))
+                    .map_err(|e| e.to_string())?;
+                collect(&hit.page_path, &md, hit.start_line..=hit.end_line);
             }
         }
     }
@@ -305,17 +330,20 @@ fn inspect(root: &Path, fields: Vec<String>) -> Result<Report, String> {
         .collect();
     Ok(Report {
         fields,
+        scanned_pages,
         retrieved_passages: seen.len(),
         comparisons,
     })
 }
 
 fn main() -> Result<(), String> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let scan = args.next_if(|arg| arg == "--scan").is_some();
     let root = args.next().unwrap_or_default();
     let report = inspect(
         Path::new(&root),
         args.map(|s| s.trim().to_owned()).collect(),
+        scan,
     )?;
     println!(
         "{}",

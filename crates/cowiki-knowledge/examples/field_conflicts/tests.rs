@@ -5,7 +5,10 @@ fn check(a: &str, b: &str, fields: &[&str]) -> Report {
     let space = tempfile::tempdir().unwrap();
     fs::write(space.path().join("a.md"), a).unwrap();
     fs::write(space.path().join("b.md"), b).unwrap();
-    let report = inspect(space.path(), fields.iter().map(|s| s.to_string()).collect()).unwrap();
+    let labels = || fields.iter().map(|s| s.to_string()).collect();
+    let report = inspect(space.path(), labels(), false).unwrap();
+    let scan = inspect(space.path(), labels(), true).unwrap();
+    assert_eq!(flagged(&report), flagged(&scan), "{a} / {b}");
     assert_eq!(fs::read_to_string(space.path().join("a.md")).unwrap(), a);
     assert_eq!(fs::read_to_string(space.path().join("b.md")).unwrap(), b);
     assert_eq!(fs::read_dir(space.path()).unwrap().count(), 2);
@@ -126,6 +129,8 @@ fn malformed_governance_cannot_fall_back_to_a_verified_default_scope() {
         "scope: ' '",
         "status: [retired]",
         "stale_after: [2000-01-01]",
+        "redirect_to:",
+        "redirect_to: null",
         "redirect_to: [new.md]",
         "redirect_to: https://example.invalid/current",
         "verified: [true]",
@@ -189,4 +194,32 @@ fn skips_nested_examples_and_qualified_items() {
     ] {
         assert!(field_lines(body, &["退款期限".into()]).is_empty(), "{body}");
     }
+}
+
+#[test]
+fn scan_includes_a_conflict_beyond_the_retrieval_budget() {
+    let space = tempfile::tempdir().unwrap();
+    for i in 0..50 {
+        let value = if i == 49 { 14 } else { 7 };
+        fs::write(
+            space.path().join(format!("policy-{i:03}.md")),
+            policy(&format!("- **退款期限**：{value} 天")),
+        )
+        .unwrap();
+    }
+    let report = inspect(space.path(), vec!["退款期限".into()], true).unwrap();
+    assert_eq!(report.scanned_pages, Some(50));
+    assert_eq!(report.retrieved_passages, 0);
+    assert!(flagged(&report));
+    let claims = &report.comparisons[0].claims;
+    assert_eq!(claims.len(), 50);
+    assert_eq!(claims[49].citation, "policy-049.md#L8-L8");
+    assert_eq!(claims[49].value, "14 天");
+}
+
+#[test]
+fn another_page_must_participate_when_the_reference_contains_two_values() {
+    let reference = policy("期限：7 天\n\n期限：14 天");
+    assert!(!flagged(&check(&reference, "无", &["期限"])));
+    assert!(flagged(&check(&reference, "期限：7 天", &["期限"])));
 }

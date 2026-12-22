@@ -48,6 +48,17 @@ The example builds a disposable in-memory index using the local embedding provid
 
 An empty `comparisons` array means no eligible field was found. Retrieval is budgeted, so a clean report cannot rule out conflicts elsewhere. Each group's citations refer to the indexed snapshot. Recheck the file before acting.
 
+## Comparing search with a scan
+
+Pass `--scan` before the Space path to read every page in the disposable index once.
+
+```bash
+cargo run --manifest-path crates/cowiki-knowledge/Cargo.toml \
+  --example field_conflicts -- --scan /path/to/space "退款期限" "退款时限"
+```
+
+The default mode checks the line ranges returned by hybrid search. The scan skips query ranking and reports `scannedPages` with `retrievedPassages` set to zero. Both modes use the same source snapshot, field matching, eligibility rules and line citations. A scan can find differences outside the search budget. It still misses unindexed files, other labels and free-form text, and reads the entire index even for a one-page change. This is an offline comparison only.
+
 ## Boundaries
 
 - Use a single-line paragraph or top-level unordered list item with an exact label followed by `:` or `：`. Plain labels and `**bold labels**` both work, including `- **退款期限**：7 天`. Matching ignores ASCII case. The example skips nested or multi-line items, ordered lists, headings, code, quotes and YAML metadata. It does not interpret conditions in neighboring paragraphs.
