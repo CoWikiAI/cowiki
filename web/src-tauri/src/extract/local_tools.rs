@@ -25,7 +25,14 @@ pub fn convert(
     match format {
         "doc" => {
             attempts.push("antiword".to_string());
-            run("antiword", &[path.as_os_str()], deadline).map(|text| Conversion {
+            // The subprocess runs under LC_ALL=C. Request UTF-8 explicitly
+            // so antiword does not fall back to a single-byte output map.
+            run(
+                "antiword",
+                &[OsStr::new("-m"), OsStr::new("UTF-8.txt"), path.as_os_str()],
+                deadline,
+            )
+            .map(|text| Conversion {
                 text,
                 extractor: "antiword",
                 pages: None,
