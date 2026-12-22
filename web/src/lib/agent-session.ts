@@ -128,6 +128,21 @@ export function modelLabel(models: readonly ModelOption[], chosen: string | null
   return fallback ? named(fallback) : null;
 }
 
+/** Compact model labels for the narrow composer footer, where DSH's full
+ * "DeepSeek Account · DeepSeek-V4.1-Flash" would be truncated. The picker
+ * list, tooltip and accessibility label keep the full name; other Agents'
+ * model names are returned unchanged. */
+export function compactModelName(name: string): string {
+  if (!/deepseek/i.test(name)) return name;
+  return name
+    .split(/\s*·\s*/)
+    .map((part) => part
+      .replace(/^DeepSeek\s+/i, '')
+      .replace(/^DeepSeek[-_ ]/i, '')
+      .replace(/^v(?=\d)/i, 'V'))
+    .join('·');
+}
+
 export type SessionGroup = { label: string; sessions: AgentSnapshot[] };
 
 /** A translator like `useI18n().t`; callers without one get the English key. */

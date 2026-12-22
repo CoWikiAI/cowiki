@@ -40,6 +40,7 @@ import { useI18n } from '@/lib/I18nContext';
 import {
   canResume,
   canSend,
+  compactModelName,
   isBusy,
   shortVersion,
   statusLabel,
@@ -201,7 +202,7 @@ function listedModel(models: readonly ModelOption[] | undefined, model: string |
 function ClosedModelLabel({ models, model }: { models: readonly ModelOption[]; model: string }) {
   return (
     <span className="min-w-0 truncate">
-      {models.find((option) => option.id === model)?.name ?? model}
+      {compactModelName(models.find((option) => option.id === model)?.name ?? model)}
     </span>
   );
 }

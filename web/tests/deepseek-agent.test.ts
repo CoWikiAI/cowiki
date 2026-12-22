@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { agentDefinition, SUPPORTED_AGENTS, supportsFullAccess } from '../src/lib/agents.ts';
-import { modelLabel } from '../src/lib/agent-session.ts';
+import { compactModelName, modelLabel } from '../src/lib/agent-session.ts';
 import { translate, translateLabel } from '../src/lib/i18n.ts';
 
 const source = (relativePath: string) => readFileSync(
@@ -157,4 +157,18 @@ test('a grouped DeepSeek configOptions model reads as a friendly label', () => {
     modelLabel(models, null, '["deepseek-account","deepseek-v4-pro"]'),
     'DeepSeek Account · DeepSeek-V4-Pro',
   );
+});
+
+test('DSH model labels are compact enough to read at a glance in the footer', () => {
+  assert.equal(compactModelName('DeepSeek Account · DeepSeek-V4.1-Flash'), 'Account·V4.1-Flash');
+  assert.equal(compactModelName('DeepSeek Account · DeepSeek-V4-Pro'), 'Account·V4-Pro');
+  assert.equal(compactModelName('DeepSeek API · deepseek-v4-flash'), 'API·V4-flash');
+  assert.equal(compactModelName('Gemini 4 Neon (High)'), 'Gemini 4 Neon (High)');
+  assert.equal(compactModelName('GPT-5.6 Sol'), 'GPT-5.6 Sol');
+
+  const picker = source('../src/components/agent/ModelPicker.tsx');
+  assert.match(picker, /const displayLabel = label \? compactModelName\(label\) : null/);
+  assert.match(picker, /const itemLabel = compactModelName\(model\.name\)/);
+  assert.match(picker, /title=\{label \?\? undefined\}/);
+  assert.match(picker, /<span className="block truncate">\{itemLabel\}<\/span>/);
 });

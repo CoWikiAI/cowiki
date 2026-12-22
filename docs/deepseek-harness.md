@@ -29,6 +29,11 @@ DSH reports its models as ACP `configOptions` (provider groups) rather than ACP
 - `DeepSeek API · deepseek-v4-flash` (only useful when the DSH environment has
   `DEEPSEEK_API_KEY`; CoWiki v1 does not manage API keys)
 
+The picker and composer footer show these as compact labels so the selected
+model is readable at a glance: `Account·V4.1-Flash`, `Account·V4-Pro`,
+`API·V4-flash`. Hover the footer label or a choice to see the full name and
+description. Other Agents' model names are shown unchanged.
+
 A new DeepSeek Harness session starts on the first offered `deepseek-account`
 route instead of DSH's shipped `deepseek-official` default, so it works with the
 signed-in desktop account out of the box. Choosing another model in CoWiki's
