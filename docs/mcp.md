@@ -149,6 +149,3 @@ detail for local Agent integration, not a general-purpose CLI.
 A future remote MCP may expose authenticated shared-Space capabilities, but it
 will be a different contract. It must not replace local file editing or make a
 local Space depend on a backend.
-
-The top-level `cowiki-mcp-server/` crate is a legacy REST-proxy experiment. It
-is not the current desktop MCP and should not be used for local Spaces.
