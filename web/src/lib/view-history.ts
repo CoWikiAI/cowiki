@@ -11,7 +11,7 @@ export type HistoryView =
   | { kind: 'review-detail'; target: ReviewTarget }
   /** Flashcards; `deck` (`Japanese/N2`) when one deck is open, `studying` during a session. */
   | { kind: 'flashcards'; deck?: string; studying?: true }
-  | { kind: 'home' | 'journals' | 'review-list' | 'members' | 'history' | 'links' | 'tasks' };
+  | { kind: 'home' | 'journals' | 'review-list' | 'history' | 'links' | 'tasks' };
 
 export interface HistoryEntry {
   workspaceSlug: string;

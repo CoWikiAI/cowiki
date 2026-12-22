@@ -4,7 +4,6 @@ import { modifierKey } from '@/lib/platform';
 import { useNavigate, useLocation, useNavigationType } from 'react-router-dom';
 import {
   Bot,
-  Compass,
   FolderOpen, PanelLeft, MessageSquare, HardDrive, FolderInput, Cloud, UserPlus, ChevronLeft,
   ExternalLink, BookMarked,
 } from 'lucide-react';
@@ -21,7 +20,6 @@ import {
   listWorkspaces, listPages, getPage, createWorkspace, writePage, createFolder,
   renameWorkspace,
   deleteWorkspace,
-  listPublicWorkspaces, joinWorkspace,
   listSources, getSource, listReviews, renamePath, deletePath,
   getLocalWorkingDiff, listLocalAgentChanges,
   type Workspace, type PageMeta, type PageFull, type SourceItem, type SourceContent,
@@ -40,25 +38,19 @@ import {
 import { SpaceStatusMenu, type VersionSelection } from '../components/layout/SpaceStatusMenu';
 import { TopBarSlots } from '../components/layout/TopBarSlots';
 type CreateSpaceMode = 'choose' | 'local' | 'import';
-import { ReviewList } from '../components/review/ReviewList';
-import { ReviewDetail } from '../components/review/ReviewDetail';
+import { LocalReviewInbox } from '../components/review/LocalReviewInbox';
 import { LocalReviewDetail } from '../components/review/LocalReviewDetail';
 import {
   parseReviewRoute,
   reviewRoute,
   type ReviewTarget,
 } from '../components/review/review-navigation';
-import { MembersView } from '../components/views/MembersView';
 import { HistoryView } from '../components/views/HistoryView';
 import { LinksView } from '../components/views/LinksView';
-import { InviteDialog } from '../components/InviteDialog';
 import { PageEditor, type PageEditorHandle } from '../components/PageEditor';
 import { PageByline } from '../components/PageByline';
 import { PageReader } from '../components/PageReader';
-import { TransferDialog } from '../components/TransferDialog';
-import { NotificationsPage } from '../components/notifications/NotificationsPage';
 import { CloudNotificationsPage } from '../cloud/CloudNotificationsPage';
-import { notificationUnreadCount } from '../api';
 import { CommentsProvider, CommentsPanel, CommentsHeaderToggle, commentMarkdownComponents } from '../components/PageCommentsLayer';
 import { C } from '@/lib/design';
 import { useI18n } from '@/lib/I18nContext';
@@ -167,7 +159,6 @@ type ActiveView =
   | { kind: 'source'; filename: string; content: SourceContent | null }
   | { kind: 'review-list'; workspaceSlug: string }
   | { kind: 'review-detail'; workspaceSlug: string; target: ReviewTarget }
-  | { kind: 'members'; workspaceSlug: string }
   | { kind: 'history'; workspaceSlug: string }
   | { kind: 'links'; workspaceSlug: string }
   | { kind: 'tasks'; workspaceSlug: string }
@@ -220,11 +211,6 @@ export function MainLayout() {
   const [activeView, setActiveView] = useState<ActiveView>(null);
   const [activeWorkspace, setActiveWorkspace] = useState<Workspace | null>(null);
   const [notifUnread, setNotifUnread] = useState(0);
-
-  // Cross-space unread badge for the rail; refreshed when opening the inbox.
-  useEffect(() => {
-    if (isRemoteAuth(auth)) notificationUnreadCount().then(setNotifUnread).catch(() => {});
-  }, [auth]);
   const articleRef = useRef<HTMLElement>(null);
   const pageEditorRef = useRef<PageEditorHandle>(null);
   const journalFlushes = useRef(new Set<() => Promise<boolean>>());
@@ -439,9 +425,7 @@ export function MainLayout() {
     | null
   >(null);
 
-  // Team space management state
-  const [showInviteDialog, setShowInviteDialog] = useState<Workspace | null>(null);
-  const [showTransferDialog, setShowTransferDialog] = useState<Workspace | null>(null);
+  // Space deletion confirmation state
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<Workspace | null>(null);
   const [removingSpace, setRemovingSpace] = useState(false);
 
@@ -463,6 +447,15 @@ export function MainLayout() {
     () => cloudSession ? createCloudClient(cloudSession) : null,
     [cloudSession],
   );
+  // Cross-space Cloud unread badge for the rail; refreshed when opening the inbox.
+  useEffect(() => {
+    if (!cloudClient) return;
+    let cancelled = false;
+    cloudClient.notificationUnreadCount()
+      .then((res) => { if (!cancelled) setNotifUnread(res.count); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [cloudClient]);
   const [commentCloudSpace, setCommentCloudSpace] = useState<{ slug: string; id: string | null } | null>(null);
 
   useEffect(() => {
@@ -926,7 +919,6 @@ export function MainLayout() {
         setActiveView({ kind: 'review-detail', workspaceSlug: ws.slug, target: view.target });
         navigate(reviewRoute(owner, ws.slug, view.target), { replace: true });
         break;
-      case 'members':
       case 'history':
         setActiveTab(view.kind);
         setActiveView({ kind: view.kind, workspaceSlug: ws.slug });
@@ -1400,10 +1392,6 @@ export function MainLayout() {
           setActiveView({ kind: 'review-list', workspaceSlug: ws.slug });
           navigate(reviewRoute(owner, ws.slug));
           break;
-        case 'members':
-          setActiveView({ kind: 'members', workspaceSlug: ws.slug });
-          navigate(`/${owner}/${ws.slug}/members`);
-          break;
         case 'history':
           setActiveView({ kind: 'history', workspaceSlug: ws.slug });
           navigate(`/${owner}/${ws.slug}/history`);
@@ -1475,14 +1463,6 @@ export function MainLayout() {
     } catch (error) {
       setMessage({ text: error instanceof Error ? error.message : t('Failed to rename space'), type: 'error' });
     }
-  };
-
-  // Handle invite submission
-  const handleInviteSuccess = (msg: string) => {
-    setMessage({ text: msg, type: 'success' });
-  };
-  const handleInviteError = (msg: string) => {
-    setMessage({ text: msg, type: 'error' });
   };
 
   const handleDeleteWorkspace = async () => {
@@ -1777,7 +1757,7 @@ export function MainLayout() {
     ? t('Journals')
     : activeView?.kind === 'page' && activeView.content ? activeView.content.title : null;
   const showOverview = !!activeWorkspace && onStartPage;
-  const mainScrolls = !!activeView && ['review-list', 'review-detail', 'members', 'history', 'links', 'notifications'].includes(activeView.kind);
+  const mainScrolls = !!activeView && ['review-list', 'review-detail', 'history', 'links', 'notifications'].includes(activeView.kind);
   const journalPaths = useMemo(() => activeFlatPages.map((page) => page.path), [activeFlatPages]);
   const journalSpaceSlug = activeWorkspace?.slug ?? '';
   const readJournal = useCallback(
@@ -1926,13 +1906,14 @@ export function MainLayout() {
               setShowCreate(true); setNewName(''); setNewSlug(''); setNewIcon(null);
             }}
             onSettings={() => openSettings('app')}
-            onDiscover={() => { setActiveView(null); navigate('/discover'); }}
+            onDiscover={() => undefined}
             onLogout={handleLogout}
             onConnectCloud={() => navigate('/login')}
-            notifUnread={notifUnread}
+            notifUnread={cloudClient ? notifUnread : 0}
             onShowNotifications={() => setActiveView({ kind: 'notifications' })}
             showBell={isRemoteAuth(auth)}
             showCloudActions={isRemoteAuth(auth)}
+            showDiscover={false}
           />
 
           {/* Secondary Panel */}
@@ -2171,7 +2152,7 @@ export function MainLayout() {
 
             {/* Content */}
             <div style={{ flex: 1, padding: '36px 56px 56px', position: 'relative' }}>
-              {/* Notifications (cross-space inbox) */}
+              {/* Notifications (cross-space Cloud inbox) */}
               {activeView?.kind === 'notifications' ? (
                 cloudClient && cloudSession ? (
                   <CloudNotificationsPage
@@ -2181,59 +2162,38 @@ export function MainLayout() {
                     embedded
                     onUnreadChange={setNotifUnread}
                   />
-                ) : <NotificationsPage onUnreadChange={setNotifUnread} />
+                ) : null
 
               /* Review detail */
-              ) : activeView?.kind === 'review-detail' ? (
-                activeView.target.kind === 'cloud' ? (
-                  <ReviewDetail
-                    workspaceSlug={activeView.workspaceSlug}
-                    submissionId={activeView.target.submissionId}
-                    onBack={() => handleTabChange('reviews')}
-                    onActioned={() => setReviewRefreshKey((k) => k + 1)}
-                  />
-                ) : (
-                  <LocalReviewDetail
-                    workspaceSlug={activeView.workspaceSlug}
-                    target={activeView.target}
-                    onDraftChanged={() => {
-                      if (!activeWorkspace || activeWorkspace.slug !== activeView.workspaceSlug) return;
-                      void loadSpacePages(activeWorkspace);
-                      void loadSpaceSources(activeWorkspace);
-                    }}
-                    onReviewsChanged={() => setReviewRefreshKey((key) => key + 1)}
-                    onAgentChangeClosed={(changeId) => markAgentChangeClosed(activeView.workspaceSlug, changeId)}
-                    onContinueAgent={(change: AgentChange) => {
-                      setAgentPanelOpen(true);
-                      setAgentOpenRequest({
-                        requestId: crypto.randomUUID(),
-                        kind: 'existing-change',
-                        agent: clientSettings.defaultAgent,
-                        changeId: change.id,
-                        worktreePath: change.worktreePath,
-                      });
-                    }}
-                  />
-                )
+              ) : activeView?.kind === 'review-detail' && activeView.target.kind !== 'cloud' ? (
+                <LocalReviewDetail
+                  workspaceSlug={activeView.workspaceSlug}
+                  target={activeView.target}
+                  onDraftChanged={() => {
+                    if (!activeWorkspace || activeWorkspace.slug !== activeView.workspaceSlug) return;
+                    void loadSpacePages(activeWorkspace);
+                    void loadSpaceSources(activeWorkspace);
+                  }}
+                  onReviewsChanged={() => setReviewRefreshKey((key) => key + 1)}
+                  onAgentChangeClosed={(changeId) => markAgentChangeClosed(activeView.workspaceSlug, changeId)}
+                  onContinueAgent={(change: AgentChange) => {
+                    setAgentPanelOpen(true);
+                    setAgentOpenRequest({
+                      requestId: crypto.randomUUID(),
+                      kind: 'existing-change',
+                      agent: clientSettings.defaultAgent,
+                      changeId: change.id,
+                      worktreePath: change.worktreePath,
+                    });
+                  }}
+                />
 
               /* Review list */
               ) : activeView?.kind === 'review-list' ? (
-                <ReviewList
+                <LocalReviewInbox
                   workspaceSlug={activeView.workspaceSlug}
                   onOpen={openReviewDetail}
                   refreshKey={reviewRefreshKey}
-                />
-
-              /* Members */
-              ) : activeView?.kind === 'members' && activeWorkspace ? (
-                <MembersView
-                  workspaceSlug={activeWorkspace.slug}
-                  canManage={isOwner || activeWorkspace.role === 'manager'}
-                  currentUserRole={activeWorkspace.role}
-                  currentUserId={auth?.id || ''}
-                  isOwner={isOwner}
-                  onInvite={() => setShowInviteDialog(activeWorkspace)}
-                  onTransfer={() => setShowTransferDialog(activeWorkspace)}
                 />
 
               /* Space history */
@@ -2414,10 +2374,6 @@ export function MainLayout() {
                   />
                   </ObsidianReaderContext.Provider>
                 )
-
-              /* Discover */
-              ) : location.pathname === '/discover' ? (
-                <DiscoverView />
 
               /* Journals: the stream of days */
               ) : showJournals && activeWorkspace ? (
@@ -2634,27 +2590,6 @@ export function MainLayout() {
           </form>
         </DialogContent>
       </Dialog>
-
-      {/* Invite member */}
-      <InviteDialog
-        open={!!showInviteDialog}
-        workspaceName={showInviteDialog?.name || ''}
-        workspaceSlug={showInviteDialog?.slug || ''}
-        onOpenChange={(open) => { if (!open) setShowInviteDialog(null); }}
-        onInvited={handleInviteSuccess}
-        onError={handleInviteError}
-      />
-
-      {/* Transfer ownership */}
-      <TransferDialog
-        open={!!showTransferDialog}
-        workspaceName={showTransferDialog?.name || ''}
-        workspaceSlug={showTransferDialog?.slug || ''}
-        currentUserId={auth?.id || ''}
-        onOpenChange={(open) => { if (!open) setShowTransferDialog(null); }}
-        onSuccess={handleInviteSuccess}
-        onError={handleInviteError}
-      />
 
       {/* Delete / remove workspace confirmation */}
       <Dialog open={!!showDeleteConfirm} onOpenChange={(open) => !open && !removingSpace && setShowDeleteConfirm(null)}>
@@ -2988,75 +2923,4 @@ function isMissingLocalPageError(error: unknown): boolean {
     || text === 'The system cannot find the path specified. (os error 3)'
     || text === '系统找不到指定的文件。(os error 2)'
     || text === '系统找不到指定的路径。(os error 3)';
-}
-
-// ── Discover View ──
-function DiscoverView() {
-  const { t } = useI18n();
-  const [spaces, setSpaces] = useState<Workspace[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [joining, setJoining] = useState<string | null>(null);
-
-  useEffect(() => {
-    listPublicWorkspaces().then(setSpaces).finally(() => setLoading(false));
-  }, []);
-
-  const handleJoin = async (slug: string) => {
-    setJoining(slug);
-    try {
-      await joinWorkspace(slug);
-      setSpaces((prev) => prev.filter((w) => w.slug !== slug));
-    } finally {
-      setJoining(null);
-    }
-  };
-
-  return (
-    <>
-      <h1 className="view-title mb-1">{t('Discover')}</h1>
-      <p style={{ color: C.muted, fontSize: 13, marginBottom: 32 }}>{t('Public knowledge spaces you can browse and join.')}</p>
-      {loading ? (
-        <div style={{ padding: '32px 0', textAlign: 'center', color: C.muted, fontSize: 13 }}>{t('Loading…')}</div>
-      ) : spaces.length === 0 ? (
-        <div style={{ padding: '48px 0', textAlign: 'center' }}>
-          <Compass size={24} style={{ margin: '0 auto 12px', display: 'block', color: C.faint }} />
-          <p style={{ color: C.muted, fontSize: 13 }}>{t('No public spaces yet.')}</p>
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {spaces.map((ws) => (
-            <div key={ws.id} style={{
-              borderRadius: 8, border: `1px solid ${C.line}`, background: C.panel,
-              padding: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div style={{
-                  width: 40, height: 40, borderRadius: 8, background: C.rail,
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  fontSize: 16, fontWeight: 500, color: C.ink2,
-                }}>
-                  {ws.name[0]?.toUpperCase()}
-                </div>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 500, color: C.ink }}>{ws.name}</div>
-                  <div style={{ fontSize: 12, color: C.muted }}>/{ws.slug}</div>
-                </div>
-              </div>
-              <button
-                onClick={() => handleJoin(ws.slug)}
-                disabled={joining === ws.slug}
-                style={{
-                  fontSize: 12, color: C.onAccent, background: C.ink,
-                  padding: '6px 14px', borderRadius: 6, border: 'none', cursor: 'pointer',
-                  opacity: joining === ws.slug ? 0.4 : 1,
-                }}
-              >
-                {joining === ws.slug ? t('Joining...') : t('Join')}
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-    </>
-  );
 }
