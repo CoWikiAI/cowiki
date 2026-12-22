@@ -1,5 +1,6 @@
 import {
   createContext,
+  createElement,
   useContext,
   useEffect,
   useState,
@@ -159,13 +160,42 @@ function ReaderStrong({ node, children, ...props }: WithNode<HTMLAttributes<HTML
   return <strong {...props}>{children}</strong>;
 }
 
+type SourceLineNode = { position?: { start?: { line?: number }; end?: { line?: number } } };
+type SourceLineBlockProps = { node?: SourceLineNode; children?: ReactNode } & HTMLAttributes<HTMLElement>;
+
+function makeSourceLineBlock(tag: string) {
+  return function SourceLineBlock({ node, children, ...rest }: SourceLineBlockProps) {
+    const line = node?.position?.start?.line;
+    const endLine = node?.position?.end?.line ?? line;
+    return createElement(tag, { 'data-source-line': line, 'data-end-line': endLine, ...rest }, children);
+  };
+}
+
+/** Reader blocks with their Markdown source lines; see {@link withObsidianReader}. */
+const sourceLineComponents = {
+  p: makeSourceLineBlock('p'),
+  li: makeSourceLineBlock('li'),
+  h1: makeSourceLineBlock('h1'),
+  h2: makeSourceLineBlock('h2'),
+  h3: makeSourceLineBlock('h3'),
+  h4: makeSourceLineBlock('h4'),
+  blockquote: makeSourceLineBlock('blockquote'),
+  pre: makeSourceLineBlock('pre'),
+} as Components;
+
 /**
  * Markdown components that make Obsidian-style pages usable in the reader.
  * Wrap the reader in `ObsidianReaderContext.Provider` to enable navigation,
  * attachments and task toggles.
+ *
+ * Blocks carry the 1-based Markdown line they came from unless `base` supplies
+ * its own block components (the comment layer does, with highlight support).
+ * Task checkboxes find that line through `li[data-source-line]`, so a reader
+ * built from this helper (Journals, Home, ...) can toggle tasks in place.
  */
 export function withObsidianReader(base: Components | undefined): Components {
   return {
+    ...sourceLineComponents,
     ...(base ?? {}),
     a: ReaderAnchor,
     code: HighlightedCode,
