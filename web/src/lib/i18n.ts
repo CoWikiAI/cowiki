@@ -388,6 +388,23 @@ export const ZH_CN = {
   'Could not update history': '无法更新历史记录',
   'No checkpoints yet.': '暂无快照记录。',
 
+  // Page info drawer
+  'Page info': '页面信息',
+  'Page info ({count} sources)': '页面信息（{count} 个来源）',
+  'Show page info': '显示页面信息',
+  'Hide page info': '隐藏页面信息',
+  'Close page info': '关闭页面信息',
+  'Back to reading and show page info': '返回阅读并查看页面信息',
+  'Page info sections': '页面信息标签页',
+  'No commits recorded for this page yet.': '当前文档还没有提交记录。',
+  'No sources declared in frontmatter.': '当前文档未声明参考来源。',
+  'Reviewed change': '已评审变更',
+  'Recorded contribution': '已记录贡献',
+  'Open file': '打开文件',
+  'Show more sources': '显示更多来源',
+  'Could not load source.': '无法加载来源内容。',
+  'This file has no text content.': '该文件暂无文本内容。',
+
   // Broken links
   'Links to pages that don’t exist yet.': '指向尚未创建页面的链接。',
   'Checking links…': '正在检查链接…',

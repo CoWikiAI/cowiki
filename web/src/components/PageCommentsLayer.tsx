@@ -105,6 +105,7 @@ interface CommentsCtx {
   activeId: string | null; setActive: (id: string) => void;
   panelOpen: boolean; setPanelOpen: (b: boolean) => void;
   lineageOpen: boolean; setLineageOpen: (b: boolean) => void;
+  lineageTriggerRef: React.RefObject<HTMLButtonElement | null>;
   composing: { start: number; end: number; quote: string } | null;
   cancelCompose: () => void; submitNew: (body: string) => Promise<void>;
   members: CommentMember[]; nameOf: (id: string) => string;
@@ -120,10 +121,17 @@ interface CommentsCtx {
 const Ctx = createContext<CommentsCtx | null>(null);
 
 /** Share the right-hand slot with comments; standalone/public readers need no provider. */
-export function useReaderLineagePanel(): [boolean, (open: boolean) => void] {
+export function useReaderLineagePanel(): [
+  boolean,
+  (open: boolean) => void,
+  React.RefObject<HTMLButtonElement | null>,
+] {
   const ctx = useContext(Ctx);
-  const local = useState(false);
-  return ctx ? [ctx.lineageOpen, ctx.setLineageOpen] : local;
+  const [localOpen, setLocalOpen] = useState(false);
+  const localRef = useRef<HTMLButtonElement | null>(null);
+  return ctx
+    ? [ctx.lineageOpen, ctx.setLineageOpen, ctx.lineageTriggerRef]
+    : [localOpen, setLocalOpen, localRef];
 }
 
 interface CommentsProviderProps {
@@ -133,6 +141,8 @@ interface CommentsProviderProps {
   articleRef: React.RefObject<HTMLElement | null>;
   /** Open the comments panel as soon as the page is read again (after editing). */
   openPanel?: boolean;
+  /** Open the page info panel as soon as the page is read again (after editing). */
+  openLineage?: boolean;
   children: React.ReactNode;
 }
 
@@ -140,13 +150,14 @@ export function CommentsProvider(props: CommentsProviderProps) {
   return <CommentsSession key={`${props.store?.key ?? 'none'}:${props.pageSlug}`} {...props} />;
 }
 
-function CommentsSession({ store, pageSlug, source, articleRef, openPanel = false, children }: CommentsProviderProps) {
+function CommentsSession({ store, pageSlug, source, articleRef, openPanel = false, openLineage = false, children }: CommentsProviderProps) {
   const [comments, setComments] = useState<PageComment[]>([]);
   const [snapshots, setSnapshots] = useState<{ content_hash: string; source: string }[]>([]);
   const [members, setMembers] = useState<CommentMember[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [panelOpen, setPanelOpenState] = useState(openPanel && !!store && !!pageSlug);
-  const [lineageOpen, setLineageOpenState] = useState(false);
+  const [lineageOpen, setLineageOpenState] = useState(openLineage && !(openPanel && !!store && !!pageSlug));
+  const lineageTriggerRef = useRef<HTMLButtonElement | null>(null);
   const setPanelOpen = (open: boolean) => { setPanelOpenState(open); if (open) setLineageOpenState(false); };
   const setLineageOpen = (open: boolean) => { setLineageOpenState(open); if (open) setPanelOpenState(false); };
   const [pending, setPending] = useState<{ start: number; end: number; x: number; y: number } | null>(null);
@@ -281,6 +292,7 @@ function CommentsSession({ store, pageSlug, source, articleRef, openPanel = fals
     activeId, setActive: setActiveId,
     panelOpen, setPanelOpen,
     lineageOpen, setLineageOpen,
+    lineageTriggerRef,
     composing, cancelCompose: () => { setComposing(null); setPending(null); }, submitNew,
     members, nameOf, currentUserId: store?.currentUserId,
     myId: store?.currentUserId ?? 'me', myName: store?.currentUserName ?? 'You',

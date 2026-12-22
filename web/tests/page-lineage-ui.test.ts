@@ -16,24 +16,29 @@ test.after(async () => {
   await vite.close();
 });
 
-test('page lineage stays collapsed after the document until requested', async () => {
+test('PageReader stays clean with no bottom Sources & records box and keeps PageInfo closed by default', async () => {
   const { PageReader } = await vite.ssrLoadModule('/src/components/PageReader.tsx');
+  const { PageInfoHeaderToggle } = await vite.ssrLoadModule('/src/components/PageLineage.tsx');
+
   const html = renderToStaticMarkup(React.createElement(PageReader, {
     body: '# Durable knowledge\n\nThe page stays focused on reading.',
     lineage: {
-      sources: ['.cowiki/sources/interview.md'],
+      sources: [{ kind: 'url', url: 'https://example.com/paper' }],
+      commits: [{ oid: '0123456789abcdef', summary: 'Compile interview', author: 'wfnuser', committedAt: 1_725_000_000 }],
       agents: [{ name: 'Codex', changeId: 'change-1', task: 'Organize interview' }],
       commit: { oid: '0123456789abcdef', summary: 'Compile interview', author: 'wfnuser', committedAt: 1_725_000_000 },
       review: { id: 'review-id', number: 12, title: 'Compile interview' },
     },
   }));
 
-  assert.match(html, /aria-expanded="false"/);
+  assert.doesNotMatch(html, /Sources &amp; records/);
+  assert.doesNotMatch(html, /0 sources/);
   assert.doesNotMatch(html, /<aside/);
-  assert.match(html, /Sources &amp; records/);
-  assert.match(html, /1 source/);
-  assert.ok(
-    html.indexOf('Durable knowledge') < html.indexOf('Sources &amp; records'),
-    'lineage belongs after the document instead of above its title',
-  );
+
+  const emptyToggle = renderToStaticMarkup(React.createElement(PageInfoHeaderToggle, { sourceCount: 0 }));
+  assert.match(emptyToggle, /aria-expanded="false"/);
+  assert.doesNotMatch(emptyToggle, />0</);
+
+  const sourcedToggle = renderToStaticMarkup(React.createElement(PageInfoHeaderToggle, { sourceCount: 2 }));
+  assert.match(sourcedToggle, />2</);
 });

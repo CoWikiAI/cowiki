@@ -1,8 +1,10 @@
 import { test, expect } from '@playwright/test';
 import { createServer, type ViteDevServer } from 'vite';
 import { fileURLToPath } from 'node:url';
+
 let vite: ViteDevServer;
 let origin: string;
+
 test.beforeAll(async () => {
   vite = await createServer({ root: fileURLToPath(new URL('../../', import.meta.url)), logLevel: 'silent', server: { host: '127.0.0.1', port: 0 } });
   await vite.listen();
@@ -10,32 +12,47 @@ test.beforeAll(async () => {
   if (!address || typeof address === 'string') throw new Error('Missing test port');
   origin = 'http://127.0.0.1:' + address.port;
 });
+
 test.afterAll(async () => { await vite.close(); });
 
-test('real reader keeps lineage beside prose, coordinates comments and isolates HTML', async ({ page }) => {
+test('real reader opens Page info from the top-right toggle, shows commits and sources, coordinates comments, and isolates HTML', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(origin + '/tests/fixtures/lineage-reader.html');
-  const trigger = page.getByRole('button', { name: /Sources & records/ });
-  await expect(page.getByRole('complementary', { name: 'Sources & records' })).toHaveCount(0);
+
+  // No bottom "Sources & records" bar clutters the article.
+  await expect(page.getByText('Sources & records')).toHaveCount(0);
+
+  const trigger = page.getByRole('button', { name: /Page info/ });
+  await expect(page.getByRole('complementary', { name: 'Page info' })).toHaveCount(0);
   await trigger.click();
-  const panel = page.getByRole('complementary', { name: 'Sources & records' });
+
+  const panel = page.getByRole('complementary', { name: 'Page info' });
+  await expect(panel.getByRole('link', { name: /example\.com\/notes/ })).toBeVisible();
+  await panel.locator('.page-info-source details > summary').click();
   await expect(panel.getByText('Team discussion: knowledge ownership')).toBeVisible();
-  await panel.getByRole('button', { name: 'Open Source' }).click();
-  await expect(page.locator('output')).toHaveText('.cowiki/sources/interview.md');
+  await panel.getByRole('button', { name: 'Open file' }).click();
+  await expect(page.locator('output')).toHaveText('notes/interview.md');
+
   const articleBox = await page.locator('article.prose').boundingBox();
   const panelBox = await panel.boundingBox();
   expect(panelBox!.x).toBeGreaterThanOrEqual(articleBox!.x + articleBox!.width - 1);
   const commentToggleBox = await page.getByTitle('Show comments').boundingBox();
   expect(commentToggleBox!.y + commentToggleBox!.height).toBeLessThanOrEqual(panelBox!.y);
-  await panel.getByRole('tab', { name: 'Records' }).click();
+
+  // Switch to History tab: shows multi-commit list, Agent badge, and PR review link.
+  await panel.getByRole('tab', { name: /History/ }).click();
+  await expect(panel.getByText('Document local-first collaboration')).toBeVisible();
+  await expect(panel.getByText('Initial collaboration draft')).toBeVisible();
   await expect(panel.getByText('Organize the team discussion into portable knowledge.')).toBeVisible();
-  await panel.getByRole('button', { name: /Review: Knowledge/ }).click();
+  await panel.getByRole('button', { name: /Knowledge ownership/ }).click();
   await expect(page.locator('output')).toHaveText('review-1');
-  await panel.getByRole('tabpanel', { name: 'Records' }).getByText('Technical details').click();
-  await expect(panel.getByText('0123456789abcdef')).toBeVisible();
+
+  // Escape closes the drawer and returns focus to the top-right toggle.
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
   await expect(trigger).toBeFocused();
+
+  // Mutually exclusive with Comments drawer.
   await page.getByTitle('Show comments').click();
   await expect(page.locator('#page-comments-panel')).toBeVisible();
   await trigger.click();
@@ -45,26 +62,31 @@ test('real reader keeps lineage beside prose, coordinates comments and isolates 
   await expect(panel).toHaveCount(0);
   await page.getByTitle('Hide comments').click();
   await expect(panel).toHaveCount(0);
+
+  // Sandboxed HTML still works.
   const html = page.frameLocator('iframe[title="Sandboxed HTML preview"]').frameLocator('iframe');
   await html.getByRole('button', { name: 'Try HTML' }).click();
   await expect(html.getByRole('button', { name: 'Interactive success' })).toBeVisible();
+
+  // Switching to an unsourced document closes the drawer and opens on History next time.
   await trigger.click();
   await page.getByRole('button', { name: 'Switch document' }).click();
   await expect(panel).toHaveCount(0);
-  await page.getByRole('button', { name: /Sources & records/ }).click();
-  await expect(page.getByText(/No sources linked/)).toBeVisible();
-  await expect(page.getByText('Team discussion: knowledge ownership')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Page info' }).click();
+  await expect(page.getByText(/No commits recorded for this page yet/)).toBeVisible();
+  await page.getByRole('tab', { name: 'Sources' }).click();
+  await expect(page.getByText(/No sources declared in frontmatter/)).toBeVisible();
 });
 
 test('narrow reader keeps close and tabs reachable without horizontal overflow', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(origin + '/tests/fixtures/lineage-reader.html');
-  await page.getByRole('button', { name: /Sources & records/ }).click();
-  const panel = page.getByRole('complementary', { name: 'Sources & records' });
+  await page.getByRole('button', { name: /Page info/ }).click();
+  const panel = page.getByRole('complementary', { name: 'Page info' });
   const box = await panel.boundingBox();
   expect(box!.x).toBeGreaterThanOrEqual(0);
   expect(box!.x + box!.width).toBeLessThanOrEqual(390);
-  await expect(panel.getByRole('button', { name: 'Close sources and records' })).toBeVisible();
-  await panel.getByRole('tab', { name: 'Records' }).click();
+  await expect(panel.getByRole('button', { name: 'Close page info' })).toBeVisible();
+  await panel.getByRole('tab', { name: /History/ }).click();
   await expect(panel.getByText('Codex', { exact: true })).toBeVisible();
 });

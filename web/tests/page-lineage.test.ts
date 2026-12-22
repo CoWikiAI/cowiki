@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { pageLineage, sourceFilename, sourceOriginalUrl } from '../src/lib/page-lineage.ts';
 
-test('page lineage reads portable Source references from OKF frontmatter', () => {
+test('page lineage parses external URLs and Space-relative paths verbatim without legacy prefixes', () => {
   const lineage = pageLineage(`---
 type: Note
 title: Durable knowledge
 sources:
-  - .cowiki/sources/interview.md
-  - "sources/research/paper.md"
+  - https://arxiv.org/abs/2507.02259
+  - notes/interview.md
+  - papers/memagent.pdf
+  - .cowiki/sources/legacy.md
   - ../outside.md
 ---
 
@@ -18,40 +19,80 @@ sources:
 `);
 
   assert.deepEqual(lineage.sources, [
-    '.cowiki/sources/interview.md',
-    '.cowiki/sources/research/paper.md',
+    { kind: 'url', url: 'https://arxiv.org/abs/2507.02259' },
+    { kind: 'file', path: 'notes/interview.md' },
+    { kind: 'file', path: 'papers/memagent.pdf' },
+    { kind: 'file', path: '.cowiki/sources/legacy.md' },
   ]);
-  assert.equal(sourceFilename(lineage.sources[1]), 'research/paper.md');
+  assert.equal(sourceFilename('.cowiki/sources/research/paper.md'), 'research/paper.md');
 });
 
-test('page lineage accepts a single Source and combines Git provenance', () => {
+test('page lineage accepts a single scalar source and preserves multi-commit history', () => {
   const lineage = pageLineage(
     `---
 type: Note
-sources: source.md
+sources: https://example.com/report
 ---
 `,
     {
-      commit: {
-        oid: '0123456789abcdef',
-        summary: 'Compile the interview',
-        author: 'wfnuser',
-        committedAt: 1_725_000_000,
-      },
-      agents: [{ name: 'Codex', changeId: 'change-1', task: 'Organize interview' }],
+      commits: [
+        {
+          oid: 'fedcba9876543210',
+          summary: 'Refine findings',
+          author: 'wfnuser',
+          committedAt: 1_725_003_600,
+          agents: [{ name: 'Codex', changeId: 'change-2', task: 'Polish summary' }],
+        },
+        {
+          oid: '0123456789abcdef',
+          summary: 'Initial draft',
+          author: 'alice',
+          committedAt: 1_725_000_000,
+        },
+      ],
       review: { id: 'review-id', number: 12, title: 'Compile interview' },
     },
   );
 
-  assert.deepEqual(lineage.sources, ['.cowiki/sources/source.md']);
-  assert.equal(lineage.commit?.oid, '0123456789abcdef');
+  assert.deepEqual(lineage.sources, [{ kind: 'url', url: 'https://example.com/report' }]);
+  assert.equal(lineage.commits.length, 2);
+  assert.equal(lineage.commit?.oid, 'fedcba9876543210');
   assert.equal(lineage.agents[0]?.name, 'Codex');
   assert.equal(lineage.review?.number, 12);
 });
 
-test('page lineage ignores unsafe paths and malformed frontmatter', () => {
-  assert.deepEqual(pageLineage('---\nsources: [/wiki/page.md, https://example.com]\n---\n').sources, []);
+test('page lineage falls back to single commit when provenance omits commits array', () => {
+  const lineage = pageLineage('# Note', {
+    commit: {
+      oid: '0123456789abcdef',
+      summary: 'Cloud merge',
+      author: 'bob',
+      committedAt: 1_725_000_000,
+    },
+  });
+
+  assert.equal(lineage.commits.length, 1);
+  assert.equal(lineage.commits[0].oid, '0123456789abcdef');
+});
+
+test('page lineage rejects unsafe paths, unsafe URLs, duplicate sources keys, and malformed frontmatter', () => {
   assert.deepEqual(pageLineage('# Plain Markdown').sources, []);
+  assert.deepEqual(pageLineage('---\nsources: [broken.md\n---\n').sources, []);
+  assert.deepEqual(pageLineage('---\nsources: a.md\nsources: b.md\n---\n').sources, []);
+  assert.deepEqual(pageLineage(String.raw`---
+sources:
+  - ..\private.md
+  - C:/outside.md
+  - /absolute.md
+  - .hidden/secret.md
+  - .cowiki/sources/../escape.md
+  - javascript:alert(1)
+  - https://user:secret@example.com/private
+  - { path: nested.md }
+  - notes/safe.md
+  - notes/safe.md
+---
+`).sources, [{ kind: 'file', path: 'notes/safe.md' }]);
 });
 
 test('Source provenance exposes only safe original web URLs', () => {
@@ -61,70 +102,4 @@ test('Source provenance exposes only safe original web URLs', () => {
   );
   assert.equal(sourceOriginalUrl('---\nsource_url: javascript:alert(1)\n---\n'), null);
   assert.equal(sourceOriginalUrl('---\nsource_url: https://user:secret@example.com\n---\n'), null);
-});
-
-test('page lineage keeps both Sources after the Rust Agent edit trust reset', () => {
-  const page = readFileSync(new URL('../../crates/cowiki-knowledge/tests/fixtures/agent-sources.md', import.meta.url), 'utf8');
-  assert.deepEqual(pageLineage(page).sources, [
-    '.cowiki/sources/policy.md',
-    '.cowiki/sources/research/notes, 2026.md',
-  ]);
-});
-
-test('scalar paths can contain commas and legacy lists still resolve', () => {
-  assert.deepEqual(pageLineage('---\nsources: "notes, 2026.md"\n---\n').sources, ['.cowiki/sources/notes, 2026.md']);
-  assert.deepEqual(pageLineage('---\nsources: one.md, two.md\n---\n').sources, [
-    '.cowiki/sources/one.md',
-    '.cowiki/sources/two.md',
-  ]);
-  assert.deepEqual(pageLineage('---\nsources: "one.md, https://example.org/a"\n---\n').sources, [
-    '.cowiki/sources/one.md',
-  ]);
-  assert.deepEqual(pageLineage('---\nsources: "../escape.md, safe.md"\n---\n').sources, [
-    '.cowiki/sources/safe.md',
-  ]);
-});
-
-test('unrelated duplicate frontmatter keys do not hide valid Sources, while duplicate sources keys are rejected', () => {
-  const unrelatedDuplicate = `---
-tags: [one]
-tags: [two]
-sources:
-- .cowiki/sources/policy.md
----
-`;
-  assert.deepEqual(pageLineage(unrelatedDuplicate).sources, ['.cowiki/sources/policy.md']);
-
-  const duplicateSources = `---
-sources: first.md
-sources: second.md
----
-`;
-  assert.deepEqual(pageLineage(duplicateSources).sources, []);
-});
-
-test('only top-level YAML Source paths are resolved, with comments and quotes preserved correctly', () => {
-  const page = `---
-sources: ["docs/a, b.md", "sources/规则.md", .cowiki/sources/规则.md] # two unique files
-nested:
-  sources: [unrelated.md]
----
-`;
-  assert.deepEqual(pageLineage(page.replaceAll('\n', '\r\n')).sources, [
-    '.cowiki/sources/docs/a, b.md',
-    '.cowiki/sources/规则.md',
-  ]);
-  assert.deepEqual(pageLineage('---\nsources: [broken.md\n---\n').sources, []);
-  assert.deepEqual(pageLineage(String.raw`---
-sources:
-- ..\private.md
-- C:/outside.md
-- /absolute.md
-- .cowiki/sources/.hidden/a.md
-- .cowiki/sources/../escape.md
-- https://example.org/other.md
-- { path: nested.md }
-- safe.md # only this one
----
-`).sources, ['.cowiki/sources/safe.md']);
 });

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageReader } from '../components/PageReader';
+import { PageInfoHeaderToggle } from '../components/PageLineage';
 import { splitSystemFrontmatter } from '../lib/page-frontmatter';
 import type { CloudClient, CloudContent, CloudSpace, CloudTree } from './client';
 import { resolveInitialCloudPage } from './cloud-shell-model';
@@ -98,7 +99,9 @@ export function CloudWikiView({
           <div className="p-8"><CloudNotice tone="error">{currentError}</CloudNotice></div>
         ) : documentPath && !currentContent ? (
           <div className="p-10 text-sm text-text-tertiary">Loading page…</div>
-        ) : currentContent ? (
+        ) : currentContent ? (() => {
+          const lineage = pageLineage(currentContent.content, currentContent.provenance);
+          return (
           <CommentsProvider
             store={commentStore}
             pageSlug={currentContent.path}
@@ -107,21 +110,43 @@ export function CloudWikiView({
           >
             <PageReader
               key={space.id + ':' + currentContent.path + ':' + currentContent.oid}
-              toolbar={<CommentsHeaderToggle style={{
-                display: 'inline-flex', alignItems: 'center', gap: 6,
-                border: 'none', borderRadius: 8, padding: '6px 9px', cursor: 'pointer',
-              }} />}
+              toolbar={(
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <CommentsHeaderToggle style={{
+                    display: 'inline-flex', alignItems: 'center', gap: 6,
+                    border: 'none', borderRadius: 8, padding: '6px 9px', cursor: 'pointer',
+                  }} />
+                  <PageInfoHeaderToggle
+                    sourceCount={lineage.sources.length}
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: 6,
+                      border: 'none', borderRadius: 8, padding: '6px 9px', cursor: 'pointer',
+                    }}
+                  />
+                </div>
+              )}
               body={splitSystemFrontmatter(currentContent.content).body}
-              lineage={pageLineage(currentContent.content, currentContent.provenance)}
-              onOpenSource={setSourcePath}
-              loadSource={(path) => client.getSourceContent(space.id, path)}
+              lineage={lineage}
+              onOpenFile={(path) => {
+                if (path.startsWith('.cowiki/sources/')) {
+                  setSourcePath(path);
+                } else if (/\.md$/i.test(path)) {
+                  navigate(cloudSpaceRoute(space.id, 'wiki', path));
+                }
+              }}
+              loadSource={(path) => (
+                path.startsWith('.cowiki/sources/')
+                  ? client.getSourceContent(space.id, path)
+                  : client.getContent(space.id, path).then((doc) => ({ content: doc.content }))
+              )}
               onOpenReview={(id) => navigate(cloudSpaceRoute(space.id, 'reviews', id))}
               articleRef={articleRef}
               markdownComponents={commentMarkdownComponents}
               aside={<CommentsPanel />}
             />
           </CommentsProvider>
-        ) : tree && pages.length === 0 ? (
+          );
+        })() : tree && pages.length === 0 ? (
           <CloudQuickSetup space={space} canPublish={space.role === 'owner'} />
         ) : null}
       <SourcePreviewDialog

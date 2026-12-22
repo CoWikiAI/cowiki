@@ -1,9 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, type Ref, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, type Ref, type RefObject, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { C } from '@/lib/design';
 import { PageByline } from './PageByline';
-import { PageLineage, PageLineagePanel, type LoadLineageSource } from './PageLineage';
+import { PAGE_INFO_PANEL_ID, PageInfoPanel, type LoadLineageSource } from './PageLineage';
 import { useReaderLineagePanel } from './PageCommentsLayer';
 import type { PageLineage as PageLineageModel } from '@/lib/page-lineage';
 import { withHtmlMarkdownComponents } from './HtmlView';
@@ -27,6 +27,10 @@ interface PageReaderProps {
   aside?: ReactNode;
   toolbar?: ReactNode;
   lineage?: PageLineageModel;
+  infoOpen?: boolean;
+  onInfoOpenChange?: (open: boolean) => void;
+  infoTriggerRef?: RefObject<HTMLButtonElement | null>;
+  onOpenFile?: (path: string) => void;
   onOpenSource?: (path: string) => void;
   onOpenReview?: (id: string) => void;
   loadSource?: LoadLineageSource;
@@ -53,6 +57,10 @@ export function PageReader({
   aside,
   toolbar,
   lineage,
+  infoOpen: controlledInfoOpen,
+  onInfoOpenChange,
+  infoTriggerRef: controlledInfoTriggerRef,
+  onOpenFile,
   onOpenSource,
   onOpenReview,
   loadSource,
@@ -91,10 +99,11 @@ export function PageReader({
       chosen.classList.remove('reader-target-line');
     };
   }, [targetLineNum, targetSeq, body]);
-  const [lineageOpen, setLineageOpen] = useReaderLineagePanel();
-  const lineageId = useId();
-  const lineageTrigger = useRef<HTMLButtonElement>(null);
-  const closeLineage = () => { setLineageOpen(false); lineageTrigger.current?.focus(); };
+  const [ctxInfoOpen, setCtxInfoOpen, ctxInfoTriggerRef] = useReaderLineagePanel();
+  const infoOpen = controlledInfoOpen ?? ctxInfoOpen;
+  const setInfoOpen = onInfoOpenChange ?? setCtxInfoOpen;
+  const infoTrigger = controlledInfoTriggerRef ?? ctxInfoTriggerRef;
+  const closeInfo = () => { setInfoOpen(false); infoTrigger.current?.focus(); };
   const components = useMemo(() => withHtmlMarkdownComponents(markdownComponents), [markdownComponents]);
   return (
     <div className="page-reader" style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}>
@@ -137,22 +146,13 @@ export function PageReader({
                 {body}
               </ReactMarkdown>
             </div>
-            {lineage && (
-              <PageLineage
-                lineage={lineage}
-                open={lineageOpen}
-                onToggle={() => setLineageOpen(!lineageOpen)}
-                panelId={lineageId}
-                triggerRef={lineageTrigger}
-              />
-            )}
           </>
         )}
         </div>
       </article>
-      {lineage && lineageOpen && !missingMessage && <PageLineagePanel
-        lineage={lineage} panelId={lineageId} onClose={closeLineage}
-        onOpenSource={onOpenSource} onOpenReview={onOpenReview} loadSource={loadSource}
+      {lineage && infoOpen && !missingMessage && <PageInfoPanel
+        lineage={lineage} panelId={PAGE_INFO_PANEL_ID} onClose={closeInfo}
+        onOpenFile={onOpenFile} onOpenSource={onOpenSource} onOpenReview={onOpenReview} loadSource={loadSource}
       />}
       {aside}
       </div>

@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Globe2 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { PageReader } from '../components/PageReader';
+import { PageInfoHeaderToggle } from '../components/PageLineage';
 import { splitSystemFrontmatter } from '../lib/page-frontmatter';
 import { pageLineage } from '../lib/page-lineage';
 import { apiOrigin } from '../runtime';
@@ -24,7 +25,17 @@ export function PublicCloudSpacePage() {
   const [tree, setTree] = useState<CloudTree | null>(null);
   const [content, setContent] = useState<CloudContent | null>(null);
   const [error, setError] = useState('');
+  const [openInfoPageKey, setOpenInfoPageKey] = useState<string | null>(null);
+  const infoTriggerRef = useRef<HTMLButtonElement | null>(null);
   const documentPath = routePath ? decodeRoutePath(routePath) : '';
+  const pageKey = `${slug}:${documentPath}`;
+  const infoOpen = openInfoPageKey === pageKey;
+  const setInfoOpen = (open: boolean) => setOpenInfoPageKey(open ? pageKey : null);
+  const activeLineage = useMemo(() => (
+    documentPath && content?.path === documentPath
+      ? pageLineage(content.content, content.provenance)
+      : null
+  ), [documentPath, content]);
   const pages = tree?.entries.filter((entry) => entry.kind === 'page') ?? [];
 
   useEffect(() => {
@@ -121,16 +132,38 @@ export function PublicCloudSpacePage() {
         <header className="flex h-14 shrink-0 items-center justify-between border-b bg-panel px-5 md:px-8">
           <div className="min-w-0 truncate text-sm font-semibold md:hidden">{space.name}</div>
           <div className="hidden text-xs text-text-tertiary md:block">{documentPath || 'Published knowledge'}</div>
-          <Link className="text-xs font-semibold text-accent hover:underline" to="/login">
-            Sign in to collaborate
-          </Link>
+          <div className="flex items-center gap-3">
+            {activeLineage && (
+              <PageInfoHeaderToggle
+                sourceCount={activeLineage.sources.length}
+                open={infoOpen}
+                onToggle={() => setInfoOpen(!infoOpen)}
+                triggerRef={infoTriggerRef}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 6,
+                  border: 'none', borderRadius: 8, cursor: 'pointer',
+                }}
+              />
+            )}
+            <Link className="text-xs font-semibold text-accent hover:underline" to="/login">
+              Sign in to collaborate
+            </Link>
+          </div>
         </header>
         <div className="relative min-h-0 flex-1">
           {documentPath && content?.path === documentPath ? (
             <PageReader
               key={slug + ':' + content.path + ':' + content.oid}
               body={splitSystemFrontmatter(content.content).body}
-              lineage={pageLineage(content.content, content.provenance)}
+              lineage={activeLineage ?? undefined}
+              infoOpen={infoOpen}
+              onInfoOpenChange={setInfoOpen}
+              infoTriggerRef={infoTriggerRef}
+              onOpenFile={(path) => {
+                if (/\.md$/i.test(path) && !path.startsWith('.cowiki/')) {
+                  navigate(publicDocumentRoute(slug, path));
+                }
+              }}
             />
           ) : pages.length === 0 ? (
             <div className="p-10 text-sm text-text-tertiary">No published Markdown pages yet.</div>
