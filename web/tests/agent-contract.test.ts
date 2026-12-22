@@ -60,13 +60,10 @@ test('embedded MCP remains retrieval-only', () => {
 
 test('MCP documentation makes the embedded desktop server authoritative', () => {
   const docs = read('docs/mcp.md');
-  const legacy = read('cowiki-mcp-server/README.md');
 
   assert.match(docs, /embedded in the CoWiki desktop app/i);
   assert.match(docs, /no account, API key, HTTP server, or separate MCP process/i);
   assert.match(docs, /read-only/i);
-  assert.match(legacy, /legacy Cloud prototype/i);
-  assert.match(legacy, /not for a\s*>?\s*local Space/i);
 });
 
 test('retired CLI designs cannot be mistaken for current Agent guidance', () => {

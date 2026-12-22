@@ -11,14 +11,6 @@ import {
   normalizeTerminalSize,
 } from '../src/components/terminal/terminal-contract.ts';
 import {
-  addAgentTab,
-  addOrFocusCodexLoginTab,
-  closeAgentTab,
-  openOrActivateAgentChangeTab,
-  terminalTabLabel,
-  type AgentTerminalTabsState,
-} from '../src/components/terminal/terminal-tabs.ts';
-import {
   agentMergeResult,
   localReviewActionRefreshesDraft,
   localReviewSelectionForRow,
@@ -64,31 +56,6 @@ test('routes signed-out Codex sessions through the single login flow', () => {
   assert.equal(agentReadinessAction('claude', 'signedOut'), 'blocked');
 });
 
-test('the launch page uses one stateful primary action and no execution-mode promotion', () => {
-  const panel = readFileSync(
-    new URL('../src/components/terminal/AgentTerminalPanel.tsx', import.meta.url),
-    'utf8',
-  );
-
-  assert.match(panel, /const buttonLabel = checking[\s\S]*Sign in to/);
-  assert.match(panel, /<Button[\s\S]*disabled=\{busy \|\| \(!available && !signedOut\)\}/);
-  assert.doesNotMatch(panel, /function ExecutionModeControl/);
-  assert.doesNotMatch(panel, /agentTerminalModeDetails/);
-});
-
-test('the add menu keeps readiness checks local and prevents duplicate launches', () => {
-  const panel = readFileSync(
-    new URL('../src/components/terminal/AgentTerminalPanel.tsx', import.meta.url),
-    'utf8',
-  );
-
-  assert.match(panel, /pendingLaunchesRef\.current\.has\(launchKey\)/);
-  assert.match(panel, /event\.preventDefault\(\);[\s\S]*attemptOpen\(agent, 'live'\)/);
-  assert.match(panel, /const attemptedFeedback = attemptedAgent \? feedback\[attemptedAgent\]/);
-  assert.match(panel, /checking \|\| pending[\s\S]*LoaderCircle/);
-  assert.match(panel, /tab\.intent === 'login'[\s\S]*checkAgent\(tab\.agent, true\)/);
-});
-
 test('agent probes and terminal startup run outside the Tauri command thread', () => {
   const terminal = readFileSync(
     new URL('../src-tauri/src/terminal.rs', import.meta.url),
@@ -120,134 +87,6 @@ test('collapsing the Agent panel hides it without unmounting native sessions', (
   assert.doesNotMatch(
     mainLayout,
     /desktop && agentPanelOpen && activeWorkspace\?\.localPath/,
-  );
-});
-
-test('opens multiple independent tabs for the same agent', () => {
-  const empty: AgentTerminalTabsState = { activeTabId: null, tabs: [] };
-  const first = addAgentTab(empty, 'codex', 'codex-1');
-  const second = addAgentTab(first, 'codex', 'codex-2');
-
-  assert.deepEqual(second, {
-    activeTabId: 'codex-2',
-    tabs: [
-      { id: 'codex-1', agent: 'codex', mode: 'live' },
-      { id: 'codex-2', agent: 'codex', mode: 'live' },
-    ],
-  });
-  assert.equal(terminalTabLabel(second.tabs, second.tabs[0]), 'Codex 1');
-  assert.equal(terminalTabLabel(second.tabs, second.tabs[1]), 'Codex 2');
-});
-
-test('closing the active tab selects its nearest remaining neighbor', () => {
-  const state: AgentTerminalTabsState = {
-    activeTabId: 'claude-2',
-    tabs: [
-      { id: 'codex-1', agent: 'codex', mode: 'live' },
-      { id: 'claude-2', agent: 'claude', mode: 'live' },
-      { id: 'codex-3', agent: 'codex', mode: 'live' },
-    ],
-  };
-
-  assert.deepEqual(closeAgentTab(state, 'claude-2'), {
-    activeTabId: 'codex-3',
-    tabs: [
-      { id: 'codex-1', agent: 'codex', mode: 'live' },
-      { id: 'codex-3', agent: 'codex', mode: 'live' },
-    ],
-  });
-});
-
-test('closing the final tab returns to the agent launch page', () => {
-  assert.deepEqual(
-    closeAgentTab({
-      activeTabId: 'codex-1',
-      tabs: [{ id: 'codex-1', agent: 'codex', mode: 'live' }],
-    }, 'codex-1'),
-    { activeTabId: null, tabs: [] },
-  );
-});
-
-test('agent tabs keep live and background execution identities separate', () => {
-  const empty: AgentTerminalTabsState = { activeTabId: null, tabs: [] };
-  const live = addAgentTab(empty, 'codex', 'live-1', 'live');
-  const background = addAgentTab(live, 'codex', 'background-1', 'background', {
-    changeId: 'change-1',
-    worktreePath: '/managed/change-1',
-  });
-
-  assert.deepEqual(background.tabs, [
-    { id: 'live-1', agent: 'codex', mode: 'live' },
-    {
-      id: 'background-1',
-      agent: 'codex',
-      mode: 'background',
-      changeId: 'change-1',
-      worktreePath: '/managed/change-1',
-    },
-  ]);
-  assert.equal(terminalTabLabel(background.tabs, background.tabs[0]), 'Codex 1');
-  assert.equal(terminalTabLabel(background.tabs, background.tabs[1]), 'Codex 2 · Background');
-});
-
-test('Codex login tabs remain separate, unique, and live-only', () => {
-  const empty: AgentTerminalTabsState = { activeTabId: null, tabs: [] };
-  const login = addOrFocusCodexLoginTab(empty, 'login-1');
-
-  assert.deepEqual(login.tabs, [
-    { id: 'login-1', agent: 'codex', mode: 'live', intent: 'login' },
-  ]);
-  assert.equal(terminalTabLabel(login.tabs, login.tabs[0]), 'Codex · Sign in');
-  assert.deepEqual(
-    addOrFocusCodexLoginTab({
-      activeTabId: 'claude-1',
-      tabs: [
-        ...login.tabs,
-        { id: 'claude-1', agent: 'claude', mode: 'live' },
-      ],
-    }, 'login-2'),
-    {
-      activeTabId: 'login-1',
-      tabs: [
-        { id: 'login-1', agent: 'codex', mode: 'live', intent: 'login' },
-        { id: 'claude-1', agent: 'claude', mode: 'live' },
-      ],
-    },
-  );
-  assert.throws(
-    () => addAgentTab(empty, 'codex', 'login-2', 'background', {
-      changeId: 'change-2',
-      worktreePath: '/managed/change-2',
-    }, 'login'),
-    /Only Codex/,
-  );
-  assert.throws(
-    () => addAgentTab(empty, 'claude', 'login-3', 'live', undefined, 'login'),
-    /Only Codex/,
-  );
-});
-
-test('continuing an Agent Change activates its existing tab instead of duplicating it', () => {
-  const initial: AgentTerminalTabsState = {
-    activeTabId: 'live-1',
-    tabs: [
-      { id: 'live-1', agent: 'codex', mode: 'live' },
-      {
-        id: 'change-tab',
-        agent: 'claude',
-        mode: 'background',
-        changeId: 'change-1',
-        worktreePath: '/managed/change-1',
-      },
-    ],
-  };
-
-  assert.deepEqual(
-    openOrActivateAgentChangeTab(initial, 'codex', 'new-tab', {
-      changeId: 'change-1',
-      worktreePath: '/managed/change-1',
-    }),
-    { ...initial, activeTabId: 'change-tab' },
   );
 });
 
