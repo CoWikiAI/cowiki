@@ -148,8 +148,8 @@ fn comparable_header(yaml: &str) -> bool {
 }
 
 // Parse the original Markdown so a fenced example split across retrieval
-// chunks cannot look like a real policy. Only top-level, one-line paragraphs
-// fully within the cited unit are eligible.
+// chunks cannot look like a real policy. Use whole paragraph or item ranges so
+// a continuation, nested exception or code example cannot be dropped.
 fn field_lines<'a>(markdown: &'a str, fields: &[String]) -> Vec<(usize, &'a str, &'a str)> {
     let Ok((header, body)) = okf::split_frontmatter(markdown) else {
         return Vec::new();
@@ -159,34 +159,54 @@ fn field_lines<'a>(markdown: &'a str, fields: &[String]) -> Vec<(usize, &'a str,
     }
     let mut lines = Vec::new();
     let mut depth = 0;
+    let mut bullet_list = false;
     let mut line = 1 + markdown[..markdown.len() - body.len()]
         .bytes()
         .filter(|b| *b == b'\n')
         .count();
     let mut offset = 0;
     for (event, range) in Parser::new(body).into_offset_iter() {
-        match event {
-            Event::Start(Tag::Paragraph) if depth == 0 => {
-                depth += 1;
-                let text = body[range.clone()].trim();
-                if text.contains('\n') {
-                    continue;
-                }
-                let Some((key, value)) = text.split_once([':', '：']) else {
+        let tag = match event {
+            Event::Start(tag) => tag,
+            Event::End(_) => {
+                depth -= 1;
+                continue;
+            }
+            _ => continue,
+        };
+        depth += 1;
+        if depth == 1 {
+            bullet_list = matches!(tag, Tag::List(None));
+        }
+        let text = body[range.clone()].trim();
+        let text = match tag {
+            Tag::Paragraph if depth == 1 => text,
+            Tag::Item if depth == 2 && bullet_list => {
+                let Some(rest) = text.strip_prefix(['-', '*', '+']) else {
                     continue;
                 };
-                if fields.iter().any(|f| f.eq_ignore_ascii_case(key.trim())) {
-                    line += body[offset..range.start]
-                        .bytes()
-                        .filter(|b| *b == b'\n')
-                        .count();
-                    offset = range.start;
-                    lines.push((line, key.trim(), value.trim()));
-                }
+                rest.trim_start_matches([' ', '\t'])
             }
-            Event::Start(_) => depth += 1,
-            Event::End(_) => depth -= 1,
-            _ => {}
+            _ => continue,
+        };
+        if text.contains('\n') {
+            continue;
+        }
+        let Some((key, value)) = text.split_once([':', '：']) else {
+            continue;
+        };
+        let key = key.trim();
+        let key = key
+            .strip_prefix("**")
+            .and_then(|k| k.strip_suffix("**"))
+            .unwrap_or(key);
+        if fields.iter().any(|f| f.eq_ignore_ascii_case(key)) {
+            line += body[offset..range.start]
+                .bytes()
+                .filter(|b| *b == b'\n')
+                .count();
+            offset = range.start;
+            lines.push((line, key, value.trim()));
         }
     }
     lines

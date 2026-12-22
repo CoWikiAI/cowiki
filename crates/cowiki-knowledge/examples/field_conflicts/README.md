@@ -50,7 +50,7 @@ An empty `comparisons` array means no eligible field was found. Retrieval is bud
 
 ## Boundaries
 
-- Use a standalone, single-line paragraph with an exact label followed by `:` or `：`. Matching ignores ASCII case. Headings, fenced and inline code examples, quotes, lists and YAML metadata are excluded.
+- Use a single-line paragraph or top-level unordered list item with an exact label followed by `:` or `：`. Plain labels and `**bold labels**` both work, including `- **退款期限**：7 天`. Matching ignores ASCII case. The example skips nested or multi-line items, ordered lists, headings, code, quotes and YAML metadata. It does not interpret conditions in neighboring paragraphs.
 - Supported values include unsigned numbers and decimals, percentages, hours, days, months, years, valid ISO dates, enabled/disabled and allowed/forbidden values in English or Chinese. The example keeps different units separate.
 - Only current active pages participate. Each comparison requires at least one page with `verified: true` or `trust_tier: human_verified`. Stale pages and redirect stubs are excluded.
 - The example skips ambiguous governance metadata. Any page declaring `redirect_to` is excluded, even when its target cannot be resolved. Scope, status, expiry and trust tier must be nonempty strings when supplied. Use YAML booleans for `verified` and `generated`. A generated or agent-draft page cannot also be marked human-verified.

@@ -156,3 +156,37 @@ fn contradictory_trust_flags_cannot_establish_a_verified_reference() {
     let human = "---\ntype: Policy\ntrust_tier: human_verified\n---\n\n保留期限：7天";
     assert!(flagged(&check(human, "保留期限：14天", &["保留期限"])));
 }
+
+#[test]
+fn cites_bold_labels_and_top_level_bullets_at_the_original_line() {
+    let reference = policy("**退款期限**：7 天").replace('\n', "\r\n");
+    for label in ["- 退款期限", "* **退款期限**", "+ 退款期限"] {
+        let other = format!("# 售后\r\n\r\n{label}：14 天\r\n- 受理渠道：门店\r\n");
+        let report = check(&reference, &other, &["退款期限"]);
+        assert!(flagged(&report), "{label}");
+        let claims = &report.comparisons[0].claims;
+        assert_eq!(claims.len(), 2);
+        assert_eq!(claims[0].citation, "a.md#L8-L8");
+        assert_eq!(claims[1].citation, "b.md#L3-L3");
+        assert_eq!(claims[1].field, "退款期限");
+        assert_eq!(claims[1].value, "14 天");
+    }
+}
+
+#[test]
+fn skips_nested_examples_and_qualified_items() {
+    for body in [
+        "> - **退款期限**：14 天",
+        "    - 退款期限：14 天",
+        "- 例外\n  - 退款期限：14 天",
+        "- 退款期限：14 天\n  仅限会员",
+        "- 退款期限：14 天\n  - 仅限会员",
+        "1. 退款期限：14 天",
+        "- [ ] 退款期限：14 天",
+        "```md\n- **退款期限**：14 天\n```",
+        "[**退款期限**](terms.md)：14 天",
+        "**退款期限：14 天**",
+    ] {
+        assert!(field_lines(body, &["退款期限".into()]).is_empty(), "{body}");
+    }
+}
