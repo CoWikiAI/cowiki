@@ -1,5 +1,7 @@
 # Search uses PostgreSQL Full-Text Search
 
+> **Status: Superseded.** Local-first desktop search now runs in `crates/cowiki-knowledge` using rebuildable SQLite FTS5 + Han bigram + vector + link-graph hybrid search (see [ADR 0005](0005-derived-indexes-are-rebuildable.md)).
+
 We use PostgreSQL's built-in tsvector/tsquery for keyword search instead of grep, Elasticsearch, or Meilisearch. Pages are indexed on write (compile/create) with a GIN-indexed tsvector column combining title, summary, and body text.
 
 GitHub showed that grep-style file scanning doesn't scale (their 115TB codebase needed a custom Rust search engine). For CoWiki's scale (thousands of pages, not millions), PostgreSQL FTS with GIN index gives <10ms query times with zero additional infrastructure. We already have pgvector for semantic search — FTS and vector search coexist in the same table, queries can combine both.

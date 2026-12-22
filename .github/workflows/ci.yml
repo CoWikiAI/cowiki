@@ -48,24 +48,6 @@ jobs:
       - name: Test Tauri shell
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
-  mcp:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: cowiki-mcp-server
-    env:
-      CARGO_TERM_COLOR: always
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: cowiki-mcp-server -> target
-      - name: Build
-        run: cargo build --locked
-      - name: Test
-        run: cargo test --locked
-
   knowledge-bench:
     runs-on: ubuntu-latest
     env:

@@ -52,9 +52,8 @@ url = "postgres://cowiki:cowiki@localhost:5432/cowiki"
 
 Server runtime settings (shared by `cowiki-server` via `cowiki-utils` crate).
 
-> The current local MCP is embedded in the desktop app and has no server
-> configuration. The `cowiki-mcp-server/` REST proxy is a legacy Cloud
-> prototype.
+> The current local MCP is embedded in the desktop app (`web/src-tauri/src/mcp.rs`)
+> and requires no server configuration.
 
 | Field | Type | Default | Env Var | Description |
 |-------|------|---------|---------|-------------|
@@ -259,6 +258,7 @@ cowiki tracks token usage for both LLM and embedding calls:
 
 ---
 
-## Full Example
+## Historical Note
 
-See `cowiki.conf.example` in the repository root for a complete annotated example.
+This document describes the retired `cowiki-server` configuration contract; the
+legacy `cowiki.conf.example` file has been removed from the client repository.
