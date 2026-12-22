@@ -50,8 +50,20 @@ DSH session, so every edit goes through CoWiki's diff review and merge.
 Rationale: in the verified DSH build, a workspace write tool call executed
 without asking CoWiki for a `session/request_permission` approval. DSH owns its
 own permission policy; CoWiki does not rely on per-action approvals for DSH.
-The Agent Change worktree keeps the Draft untouched until you review the diff
-and merge it.
+The Agent Change worktree keeps expected edits separate so you can review the
+diff and merge it.
+
+The Agent Change is a **workflow and review boundary, not a security sandbox**.
+CoWiki does not confine DSH's own tools. In a probe with DSH 0.3.0-rc.4's
+default `workspace-write` mode, DSH's `write` tool still created a file at
+`../dsh-perm-outside.txt`, outside the session cwd. Use DeepSeek Harness only
+on Spaces you trust, keep Git checkpoints, and do not treat the worktree as
+protection from a misbehaving or prompt-injected Agent. The same probe also ran
+a `pwsh` tool call, which failed under the default Windows `workspace-write`
+sandbox with `sandbox-local: windows-acl workspace grant failed` (Win32 5);
+DSH's error suggested running with `danger-full-access`. CoWiki v1 does not
+change DSH's permission mode (`DSH_PERMISSION_MODE` stays at DSH's default); a
+full-access opt-in is under discussion in issue #224.
 
 A new Agent Change is created the same way as for other Agents; the Agent name
 in its title is "DeepSeek Harness". The isolated worktree also gets its own
@@ -142,5 +154,6 @@ failures) on the pull request or issue #224.
 | "DeepSeek Harness is not completely installed at …" | The `dsh.cmd` wrapper exists but `DeepSeek Harness.exe` or `app.asar` is missing; reinstall DSH. |
 | `no API key for provider route "deepseek-official"` | Pick a `DeepSeek Account · …` model; the account route requires DSH Desktop to be signed in. |
 | DSH exits immediately | Run `dsh --version` and `dsh acp` in a terminal to see DSH's own error; update DSH if ACP is missing. |
+| `pwsh` fails with `sandbox-local: windows-acl workspace grant failed` | DSH's default Windows `workspace-write` sandbox could not set the ACL grant for the workspace; DSH suggests `danger-full-access`. CoWiki v1 does not change DSH's permission mode. |
 | No model picker options | Re-check the Agent; DSH reports models only from `session/new` `configOptions`. |
 | Terminal does not support DSH | Expected: DSH Desktop has no TUI profile; use the Agent sidebar. |
