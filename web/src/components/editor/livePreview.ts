@@ -351,12 +351,54 @@ function buildDecorations(view: EditorView): Built {
     return false;
   };
 
+  // Top-level blocks and active empty lines (blank lines holding a collapsed
+  // typing caret). When an active caret sits on an empty line anywhere in the
+  // document, give that line full body line-height and the same tight block
+  // spacing it will have on the first keystroke — so the caret never sits
+  // inside a compressed 12px blank-line gap and neither the typed text nor
+  // surrounding headings jump on the first keystroke or on Backspace.
+  const topBlocks: SyntaxNode[] = [];
+  const blockEndByLine = new Map<number, SyntaxNode>();
+  for (let block = tree.topNode.firstChild; block; block = block.nextSibling) {
+    topBlocks.push(block);
+    blockEndByLine.set(doc.lineAt(block.to).number, block);
+  }
+
+  const activeEmptyLines = new Set<number>();
+  const activeEmptyTopLevel = new Set<number>();
+  let firstActiveEmptyTopLevel = Infinity;
+  for (const range of state.selection.ranges) {
+    if (!range.empty) continue;
+    const line = doc.lineAt(range.from);
+    if (line.to < range.to) continue;
+    const isEmptyLine = /^\s*$/.test(line.text);
+    const indent = /^\s*/.exec(line.text)![0].length;
+    const at = tree.resolveInner(line.from + indent, 1);
+    const isBlankQuote = !isEmptyLine && /^\s*(>\s*)+$/.test(line.text) && inside(at, new Set(['Blockquote']));
+    if ((isEmptyLine || isBlankQuote) && !inside(at, NO_GAPS)) {
+      activeEmptyLines.add(line.number);
+      if (isEmptyLine) {
+        activeEmptyTopLevel.add(line.number);
+        if (line.number < firstActiveEmptyTopLevel) firstActiveEmptyTopLevel = line.number;
+      }
+    }
+  }
+
   // Gaps between top-level blocks: the first block has none above it; a block
   // written on the line right under the previous one gets the reader's gap.
+  // When an active empty line sits immediately above a non-paragraph block,
+  // reserve that block's tight gap now so typing on the empty line does not
+  // shift the block below.
   let previous: SyntaxNode | null = null;
-  for (let block = tree.topNode.firstChild; block; block = block.nextSibling) {
-    if (!previous) lineDeco(block.from, 'cm-lp-first');
-    else if (doc.lineAt(block.from).number === doc.lineAt(previous.to).number + 1) lineDeco(block.from, 'cm-lp-tight');
+  for (const block of topBlocks) {
+    const startLine = doc.lineAt(block.from).number;
+    const tightAfterBlock = previous !== null && startLine === doc.lineAt(previous.to).number + 1;
+    const tightAfterActiveEmpty = activeEmptyTopLevel.has(startLine - 1) && block.name !== 'Paragraph';
+    if (!previous && firstActiveEmptyTopLevel > startLine) {
+      lineDeco(block.from, 'cm-lp-first');
+    } else if (tightAfterBlock || tightAfterActiveEmpty) {
+      lineDeco(block.from, 'cm-lp-tight');
+    }
     previous = block;
   }
 
@@ -371,19 +413,12 @@ function buildDecorations(view: EditorView): Built {
       const isBlankQuote = !isEmptyLine && /^\s*(>\s*)+$/.test(text) && inside(at, new Set(['Blockquote']));
       if (isEmptyLine || isBlankQuote) {
         if (!inside(at, NO_GAPS)) {
-          // When an active typing caret sits on the trailing empty line at the
-          // end of the document, give it full body line-height (and the tight
-          // block gap when immediately under a heading, rule, fence, or table)
-          // so the caret matches normal text height and doesn't jump on the
-          // first keystroke. Keep it compact when the caret is elsewhere so
-          // stacked journal days don't shift when opened for editing.
-          const caretOnTrailingEmpty = isEmptyLine
-            && line.number === doc.lines
-            && state.selection.ranges.some((r) => r.empty && r.from >= line.from && r.to <= line.to);
-          if (caretOnTrailingEmpty) {
-            if (previous && BLOCK_ENDS_BEFORE_TEXT.has(previous.name)
-              && line.number === doc.lineAt(previous.to).number + 1) {
-              lineDeco(line.from, 'cm-lp-tight');
+          if (activeEmptyLines.has(line.number)) {
+            if (isEmptyLine) {
+              const prevBlock = blockEndByLine.get(line.number - 1);
+              if (prevBlock && BLOCK_ENDS_BEFORE_TEXT.has(prevBlock.name)) {
+                lineDeco(line.from, 'cm-lp-tight');
+              }
             }
           } else {
             lineDeco(line.from, 'cm-lp-blank');
@@ -821,7 +856,13 @@ function buildTableDecorations(state: EditorState): DecorationSet {
       const lineFrom = doc.lineAt(block.from).from;
       const lineTo = doc.lineAt(Math.min(block.to, doc.length)).to;
       if (!revealLine(block.from, block.to)) {
-        const tight = previous !== null && doc.lineAt(block.from).number === doc.lineAt(previous.to).number + 1;
+        const startLine = doc.lineAt(block.from).number;
+        const activeEmptyBefore = state.selection.ranges.some((r) => {
+          if (!r.empty) return false;
+          const line = doc.lineAt(r.from);
+          return line.number === startLine - 1 && /^\s*$/.test(line.text);
+        });
+        const tight = (previous !== null && startLine === doc.lineAt(previous.to).number + 1) || activeEmptyBefore;
         const raw = state.sliceDoc(lineFrom, lineTo);
         const parsed = parseGfmTable(raw);
         if (parsed) {
@@ -874,7 +915,12 @@ export const livePreview = ViewPlugin.fromClass(
       ({ decorations: this.decorations, atomic: this.atomic } = buildDecorations(view));
     }
     update(update: ViewUpdate) {
-      if (update.docChanged || update.selectionSet || update.viewportChanged) {
+      if (
+        update.docChanged
+        || update.selectionSet
+        || update.viewportChanged
+        || syntaxTree(update.state) !== syntaxTree(update.startState)
+      ) {
         ({ decorations: this.decorations, atomic: this.atomic } = buildDecorations(update.view));
       }
     }
