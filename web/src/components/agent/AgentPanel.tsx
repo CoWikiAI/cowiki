@@ -9,6 +9,7 @@ import {
   PanelRight,
   Plus,
   RefreshCw,
+  TriangleAlert,
   Trash2,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -16,6 +17,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { agentApi } from '@/agent-api';
 import { createLocalAgentChange } from '@/api';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,7 +34,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { InlineFeedback } from '@/components/ui/inline-feedback';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { agentDefinition, SUPPORTED_AGENTS, type AgentKind } from '@/lib/agents';
+import { agentDefinition, SUPPORTED_AGENTS, supportsFullAccess, type AgentKind } from '@/lib/agents';
 import type { TranslationKey } from '@/lib/i18n';
 import { useI18n } from '@/lib/I18nContext';
 import {
@@ -197,6 +206,74 @@ function ClosedModelLabel({ models, model }: { models: readonly ModelOption[]; m
   );
 }
 
+/** Blocking opt-in for DSH's danger-full-access mode. The confirm button stays
+ * disabled until the person ticks the acknowledgment; closing resets it. */
+function FullAccessDialog({
+  open,
+  onOpenChange,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onConfirm: () => void;
+}) {
+  const { t } = useI18n();
+  const [acknowledged, setAcknowledged] = useState(false);
+  const risks = [
+    'It can read or modify files outside the workspace, run local commands (including shell), and access the network, depending on DSH policy.',
+    'CoWiki will not receive or show per-action approval prompts, so it cannot stop an action before it runs.',
+    'It may also write outside the Agent Change worktree; the worktree is a review boundary, not a security sandbox.',
+    'Current Draft becomes available. Edits go directly to your real files with no diff review or merge step.',
+    'Some effects may be irreversible. Commit or back up your Space first and use full access only in trusted workspaces.',
+    'This choice applies to this session only. New sessions start in Standard and require confirmation again.',
+  ] as const;
+  const changeOpen = (next: boolean) => {
+    if (!next) setAcknowledged(false);
+    onOpenChange(next);
+  };
+  return (
+    <Dialog open={open} onOpenChange={changeOpen}>
+      <DialogContent className="sm:max-w-lg" showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <TriangleAlert className="size-4 shrink-0 text-red" aria-hidden />
+            {t('Enable full access for DeepSeek Harness?')}
+          </DialogTitle>
+          <DialogDescription>
+            {t('For this session, DeepSeek Harness will run in the DSH danger-full-access mode. Read the risks before continuing.')}
+          </DialogDescription>
+        </DialogHeader>
+        <ul className="list-disc space-y-1.5 pl-5 text-xs leading-relaxed text-text-secondary">
+          {risks.map((risk) => <li key={risk}>{t(risk)}</li>)}
+        </ul>
+        <label className="flex items-start gap-2 rounded-md border border-red/20 bg-bg-secondary p-2.5 text-xs leading-relaxed text-text">
+          <input
+            type="checkbox"
+            checked={acknowledged}
+            onChange={(event) => setAcknowledged(event.target.checked)}
+            className="mt-0.5 size-4 shrink-0"
+          />
+          <span>{t('I understand the risks and want to enable full access for this session.')}</span>
+        </label>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => changeOpen(false)}>{t('Cancel')}</Button>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={!acknowledged}
+            onClick={() => {
+              setAcknowledged(false);
+              onConfirm();
+            }}
+          >
+            {t('Enable full access')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function AgentPanel({
   spaceSlug,
   defaultAgent,
@@ -230,6 +307,8 @@ export function AgentPanel({
   const [draftMode, setDraftMode] = useState<AgentMode>(() => (
     agentIsIsolated(defaultAgent) ? 'background' : 'live'
   ));
+  const [fullAccess, setFullAccess] = useState(false);
+  const [fullAccessDialogOpen, setFullAccessDialogOpen] = useState(false);
   const [draftModel, setDraftModel] = useState<string | null>(() => agentModels?.[defaultAgent] ?? null);
   const lastDefaultAgent = useRef<AgentKind>(defaultAgent);
   useEffect(() => {
@@ -237,6 +316,8 @@ export function AgentPanel({
     lastDefaultAgent.current = defaultAgent;
     setDraftAgent(defaultAgent);
     setDraftMode(agentIsIsolated(defaultAgent) ? 'background' : 'live');
+    setFullAccess(false);
+    setFullAccessDialogOpen(false);
     setDraftModel(agentModels?.[defaultAgent] ?? null);
   }, [agentModels, defaultAgent]);
   const [showHistory, setShowHistory] = useState(false);
@@ -288,6 +369,7 @@ export function AgentPanel({
     title: string,
     changeId?: string,
     pick?: string | null,
+    requestedFullAccess = false,
   ): Promise<AgentSnapshot | null> => {
     const state = await readiness.check(agent);
     const problem = readinessFeedback(agent, state, t);
@@ -296,15 +378,24 @@ export function AgentPanel({
       return null;
     }
     const model = listedModel(state.models, pick === undefined ? agentModels?.[agent] : pick);
-    // Isolation-required Agents always work in an Agent Change, even when a
-    // caller asks for the live Draft.
-    const effectiveMode: AgentMode = agentIsIsolated(agent) ? 'background' : mode;
+    // Isolation-required Agents only leave the Agent Change for the Current
+    // Draft when the person explicitly confirmed high-risk full access.
+    const useFullAccess = supportsFullAccess(agent) && requestedFullAccess;
+    const effectiveMode: AgentMode = agentIsIsolated(agent) && !useFullAccess ? 'background' : mode;
     let boundChange = changeId ?? null;
     if (effectiveMode === 'background' && !boundChange) {
       const change = await createLocalAgentChange(spaceSlug, title, agentName(agent));
       boundChange = change.id;
     }
-    const snapshot = await agentApi.create({ spaceSlug, mode: effectiveMode, changeId: boundChange, agent, title, model });
+    const snapshot = await agentApi.create({
+      spaceSlug,
+      mode: effectiveMode,
+      changeId: boundChange,
+      agent,
+      title,
+      model,
+      fullAccess: useFullAccess,
+    });
     setSelectedId(snapshot.sessionId);
     setComposingNew(false);
     setShowHistory(false);
@@ -313,14 +404,14 @@ export function AgentPanel({
 
   const startTask = useCallback(async (text: string) => {
     const done = await guard(async () => {
-      const snapshot = await createSession(draftAgent, draftMode, titleFor(text, t('New session')), undefined, chosenDraftModel);
+      const snapshot = await createSession(draftAgent, draftMode, titleFor(text, t('New session')), undefined, chosenDraftModel, fullAccess);
       if (!snapshot) return false;
       onAgentUsed?.(draftAgent, chosenDraftModel);
       await agentApi.send(snapshot.sessionId, text);
       return true;
     });
     return done === true;
-  }, [chosenDraftModel, createSession, draftAgent, draftMode, guard, onAgentUsed, t]);
+  }, [chosenDraftModel, createSession, draftAgent, draftMode, fullAccess, guard, onAgentUsed, t]);
 
   const sendToActive = useCallback(async (text: string) => {
     if (!active) return false;
@@ -416,13 +507,19 @@ export function AgentPanel({
   };
 
   const newSession = (mode: AgentMode) => {
-    // Isolation-required Agents always start in an Agent Change, including
-    // when the person uses the header's default New session action.
-    setDraftMode(agentIsIsolated(draftAgent) ? 'background' : mode);
+    // Isolation-required Agents stay in an Agent Change unless high-risk full
+    // access was explicitly enabled for this draft.
+    setDraftMode(agentIsIsolated(draftAgent) && !fullAccess ? 'background' : mode);
     setSelectedId(null);
     setComposingNew(true);
     setShowHistory(false);
     setFeedback(null);
+  };
+
+  const disableFullAccess = () => {
+    setFullAccess(false);
+    // Current Draft for DSH is only reachable with full access.
+    if (agentIsIsolated(draftAgent) && draftMode === 'live') setDraftMode('background');
   };
 
   const activeBusy = active ? isBusy(active.status) : false;
@@ -451,7 +548,7 @@ export function AgentPanel({
         >
           <History />
         </Button>
-        <Button type="button" variant="ghost" size="icon-xs" className="text-text-tertiary" aria-label={t('New session')} title={t('New session')} onClick={() => newSession('live')}>
+        <Button type="button" variant="ghost" size="icon-xs" className="text-text-tertiary" aria-label={t('New session')} title={t('New session')} onClick={() => newSession(agentIsIsolated(draftAgent) ? 'background' : 'live')}>
           <Plus />
         </Button>
         <DropdownMenu>
@@ -461,7 +558,7 @@ export function AgentPanel({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-60">
-            {!agentIsIsolated(draftAgent) && (
+            {(!agentIsIsolated(draftAgent) || fullAccess) && (
               <DropdownMenuItem onSelect={() => newSession('live')}><Bot /> {t('New session in Current Draft')}</DropdownMenuItem>
             )}
             <DropdownMenuItem onSelect={() => newSession('background')}><GitBranch /> {t('New Agent Change')}</DropdownMenuItem>
@@ -496,6 +593,15 @@ export function AgentPanel({
         <>
           <AgentTranscript snapshot={active} />
           <div className="shrink-0 space-y-2 px-3 empty:hidden">
+            {active.fullAccess && (
+              <InlineFeedback
+                compact
+                tone="warning"
+                title={t('Full access is on')}
+                description={t('DeepSeek Harness can run local commands and access files outside the workspace without asking for approval.')}
+                className="mt-2"
+              />
+            )}
             {active.error && (
               <InlineFeedback compact title={t('The Agent stopped with an error')} details={active.error} className="mt-2" />
             )}
@@ -524,6 +630,11 @@ export function AgentPanel({
                 ) : (
                   <ModelPicker models={activeModels} value={active.requestedModel ?? null} reported={active.model} onChange={changeModel} />
                 )}
+                {active.fullAccess && (
+                  <span className="shrink-0 rounded-sm bg-red-soft px-1.5 py-0.5 text-caption font-medium text-red ring-1 ring-inset ring-red/20">
+                    {t('Full access')}
+                  </span>
+                )}
                 <span aria-hidden>·</span>
                 <span className="shrink-0">{active.mode === 'background' ? t('Agent Change') : t('Current Draft')}</span>
                 {active.changeId && onOpenChanges && (
@@ -550,6 +661,8 @@ export function AgentPanel({
                     const next = value as AgentKind;
                     setDraftAgent(next);
                     setDraftModel(agentModels?.[next] ?? null);
+                    setFullAccess(false);
+                    setFullAccessDialogOpen(false);
                     if (agentIsIsolated(next)) setDraftMode('background');
                     setFeedback(null);
                   }}
@@ -562,9 +675,46 @@ export function AgentPanel({
                   </SelectContent>
                 </Select>
               </div>
+              {supportsFullAccess(draftAgent) && (
+                <fieldset className="flex flex-col gap-1.5">
+                  <legend className="mb-1.5 text-meta font-medium text-text-secondary">{t('Permission')}</legend>
+                  {fullAccess ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex h-7 min-w-0 items-center rounded-md bg-red-soft px-2 text-meta font-medium text-red ring-1 ring-inset ring-red/20">
+                        {t('Full access (high risk)')}
+                      </span>
+                      <Button type="button" variant="outline" size="xs" onClick={disableFullAccess}>
+                        {t('Disable full access')}
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-2">
+                        <span className="flex h-7 min-w-0 flex-1 items-center rounded-md bg-bg-secondary px-2 text-meta font-medium text-text ring-1 ring-inset ring-border-soft">
+                          {t('Standard (recommended)')}
+                        </span>
+                        <Button type="button" variant="outline" size="xs" onClick={() => setFullAccessDialogOpen(true)}>
+                          {t('Enable full access…')}
+                        </Button>
+                      </div>
+                      <p className="text-meta leading-[1.5] text-text-tertiary">
+                        {t('Uses the default DSH sandbox and asks before sensitive actions. Current Draft is locked.')}
+                      </p>
+                    </>
+                  )}
+                </fieldset>
+              )}
+              {fullAccess && supportsFullAccess(draftAgent) && (
+                <InlineFeedback
+                  compact
+                  tone="warning"
+                  title={t('Full access is on')}
+                  description={t('DeepSeek Harness can run local commands and access files outside the workspace without asking for approval.')}
+                />
+              )}
               <fieldset className="flex flex-col gap-1.5">
                 <legend className="mb-1.5 text-meta font-medium text-text-secondary">{t('Where it works')}</legend>
-                {agentIsIsolated(draftAgent) ? (
+                {agentIsIsolated(draftAgent) && !fullAccess ? (
                   <div className="flex h-7 items-center rounded-md bg-bg-secondary px-2 text-meta font-medium text-text ring-1 ring-inset ring-border-soft">
                     {t('New Agent Change')}
                   </div>
@@ -590,9 +740,11 @@ export function AgentPanel({
                   </div>
                 )}
                 <p className="text-meta leading-[1.5] text-text-tertiary">
-                  {agentIsIsolated(draftAgent) || draftMode === 'background'
-                    ? t('Works on a separate copy. You review the result before it reaches your Draft.')
-                    : t('Edits your Draft directly.')}
+                  {draftMode === 'live'
+                    ? t(agentIsIsolated(draftAgent)
+                      ? 'Edits your Draft directly; changes are not isolated or reviewed.'
+                      : 'Edits your Draft directly.')
+                    : t('Works on a separate copy. You review the result before it reaches your Draft.')}
                 </p>
               </fieldset>
               <div className="border-t border-border-soft pt-3">
@@ -645,6 +797,14 @@ export function AgentPanel({
           />
         </>
       )}
+      <FullAccessDialog
+        open={fullAccessDialogOpen}
+        onOpenChange={setFullAccessDialogOpen}
+        onConfirm={() => {
+          setFullAccess(true);
+          setFullAccessDialogOpen(false);
+        }}
+      />
     </aside>
   );
 }

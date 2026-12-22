@@ -135,6 +135,7 @@ impl Harness {
                 agent,
                 title: Some("Test task".into()),
                 model: None,
+                full_access: false,
             })
             .unwrap()
             .session_id
@@ -314,6 +315,7 @@ impl Harness {
                 agent,
                 title: Some("Test task".into()),
                 model: Some(model.into()),
+                full_access: false,
             })
             .unwrap()
             .session_id
@@ -906,6 +908,7 @@ fn sessions_are_bound_to_their_space_and_change() {
             agent: AgentKind::Codex,
             title: None,
             model: None,
+            full_access: false,
         })
     };
     assert!(
@@ -1061,6 +1064,7 @@ fn deepseek_harness_rejects_current_draft_sessions() {
             agent: AgentKind::Deepseek,
             title: None,
             model: None,
+            full_access: false,
         })
         .unwrap_err();
     assert!(
@@ -1082,11 +1086,17 @@ fn deepseek_harness_defaults_to_the_account_model_and_sends_space_instructions()
         snapshot.status == AgentStatus::Idle && assistant_text(snapshot).contains("from ACP")
     });
     assert_eq!(first.mode, AgentMode::Background);
+    assert!(!first.full_access, "standard sessions are not full access");
     assert_eq!(first.requested_model, None);
     assert_eq!(
         first.model.as_deref(),
         Some("[\"deepseek-account\",\"deepseek-flash\"]"),
         "a fresh DeepSeek Harness session starts on the signed-in account route"
+    );
+    assert_eq!(
+        harness.sent("_test/dsh_env")[0]["mode"],
+        "workspace-write",
+        "a standard DeepSeek Harness session pins DSH's default sandbox"
     );
     let selects = harness.sent("session/set_config_option");
     assert_eq!(selects.len(), 1, "the DSH default model is applied once");
@@ -1149,6 +1159,108 @@ fn deepseek_harness_defaults_to_the_account_model_and_sends_space_instructions()
         "[\"deepseek-account\",\"deepseek-v4-pro\"]"
     );
     assert!(harness.sent("session/set_model").is_empty());
+}
+
+#[test]
+fn deepseek_harness_full_access_is_explicit_and_unlocks_the_current_draft() {
+    let harness = Harness::new("deepseek");
+    let foreign = harness
+        .runtime
+        .create_session(CreateSession {
+            space_slug: harness.space.clone(),
+            mode: AgentMode::Live,
+            change_id: None,
+            agent: AgentKind::Codex,
+            title: None,
+            model: None,
+            full_access: true,
+        })
+        .unwrap_err();
+    assert!(
+        foreign.contains("only available for DeepSeek Harness"),
+        "full access must be rejected for other Agents: {foreign}"
+    );
+
+    let id = harness
+        .runtime
+        .create_session(CreateSession {
+            space_slug: harness.space.clone(),
+            mode: AgentMode::Live,
+            change_id: None,
+            agent: AgentKind::Deepseek,
+            title: Some("Full access".into()),
+            model: None,
+            full_access: true,
+        })
+        .unwrap()
+        .session_id;
+    let created = harness.runtime.snapshot(&id).unwrap();
+    assert_eq!(created.mode, AgentMode::Live);
+    assert_eq!(created.change_id, None);
+    assert!(created.full_access, "the acknowledged flag is persisted");
+    assert!(
+        harness.sent("_test/dsh_env").is_empty(),
+        "creating the session does not start DSH before the first prompt"
+    );
+
+    harness.runtime.send(&id, "hi").unwrap();
+    let done = harness.wait(&id, "the full-access turn", |snapshot| {
+        snapshot.status == AgentStatus::Idle && assistant_text(snapshot).contains("from ACP")
+    });
+    assert!(done.full_access);
+    assert_eq!(done.mode, AgentMode::Live);
+    assert_eq!(
+        harness.sent("_test/dsh_env")[0]["mode"],
+        "danger-full-access",
+        "full access launches DSH in danger-full-access mode"
+    );
+    let prompts = harness.sent("session/prompt");
+    assert_eq!(prompts.len(), 1);
+    let blocks = prompts[0]["params"]["prompt"].as_array().unwrap();
+    assert!(blocks[0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Draft working tree"));
+}
+
+#[test]
+fn deepseek_harness_full_access_can_stay_in_an_isolated_agent_change() {
+    let harness = Harness::new("deepseek");
+    let change = harness
+        .engine
+        .create_agent_change(&harness.space, "DeepSeek Harness")
+        .unwrap();
+    let id = harness
+        .runtime
+        .create_session(CreateSession {
+            space_slug: harness.space.clone(),
+            mode: AgentMode::Background,
+            change_id: Some(change.id.clone()),
+            agent: AgentKind::Deepseek,
+            title: None,
+            model: None,
+            full_access: true,
+        })
+        .unwrap()
+        .session_id;
+    harness.runtime.send(&id, "hi").unwrap();
+    let done = harness.wait(&id, "the isolated full-access turn", |snapshot| {
+        snapshot.status == AgentStatus::Idle && assistant_text(snapshot).contains("from ACP")
+    });
+    assert!(done.full_access);
+    assert_eq!(done.mode, AgentMode::Background);
+    assert_eq!(done.change_id.as_deref(), Some(change.id.as_str()));
+    assert_eq!(
+        harness.sent("_test/dsh_env")[0]["mode"],
+        "danger-full-access",
+        "full access is independent of the work location"
+    );
+    let prompts = harness.sent("session/prompt");
+    let blocks = prompts[0]["params"]["prompt"].as_array().unwrap();
+    assert!(blocks[0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Only edit files in this worktree"));
 }
 
 #[test]
@@ -2001,6 +2113,7 @@ fn real_codex_round_trip() {
             agent: AgentKind::Codex,
             title: Some("Real Codex check".into()),
             model: None,
+            full_access: false,
         })
         .unwrap()
         .session_id;
@@ -2157,6 +2270,7 @@ fn real_claude_round_trip() {
             agent: AgentKind::Claude,
             title: Some("Real Claude check".into()),
             model: None,
+            full_access: false,
         })
         .unwrap()
         .session_id;

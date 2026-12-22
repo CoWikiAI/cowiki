@@ -184,6 +184,7 @@ mod tests {
                 title: "Task".into(),
                 space_slug: "demo".into(),
                 mode: AgentMode::Live,
+                full_access: false,
                 change_id: None,
                 thread_id: Some("thread-1".into()),
                 model: None,

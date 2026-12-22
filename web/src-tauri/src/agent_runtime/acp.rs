@@ -209,6 +209,21 @@ pub fn open(
             config.instructions.clone(),
         ));
     }
+    // DeepSeek Harness: name the permission mode explicitly so an inherited
+    // DSH_PERMISSION_MODE never widens a Standard session. Full access is the
+    // explicit high-risk opt-in; Standard stays on DSH's workspace-write mode.
+    if config.agent == AgentKind::Deepseek {
+        launch.env.retain(|(key, _)| key != "DSH_PERMISSION_MODE");
+        launch.env.push((
+            "DSH_PERMISSION_MODE".to_string(),
+            if config.full_access {
+                "danger-full-access"
+            } else {
+                "workspace-write"
+            }
+            .to_string(),
+        ));
+    }
     let weak: Weak<AcpProvider> = Arc::downgrade(&provider);
     let on_incoming = Arc::new(move |incoming: Incoming| {
         if let Some(provider) = weak.upgrade() {

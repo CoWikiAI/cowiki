@@ -170,6 +170,7 @@ lines.on('line', async (line) => {
       }
       sessions.add('acp-1');
       if (scenario === 'deepseek') {
+        record({ method: '_test/dsh_env', mode: process.env.DSH_PERMISSION_MODE ?? null });
         return send({ id, result: {
           sessionId: 'acp-1',
           configOptions: deepseekConfigOptions('["deepseek-official","deepseek-v4-flash"]'),
@@ -193,6 +194,7 @@ lines.on('line', async (line) => {
     case 'session/resume':
       if (!sessions.has(params.sessionId)) return send({ id, error: { code: -32002, message: 'Resource not found' } });
       if (scenario === 'deepseek') {
+        record({ method: '_test/dsh_env', mode: process.env.DSH_PERMISSION_MODE ?? null });
         return send({ id, result: { configOptions: deepseekConfigOptions('["deepseek-account","deepseek-v4-pro"]') } });
       }
       return send({ id, result: { modes: modes('default') } });

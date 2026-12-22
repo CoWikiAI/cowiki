@@ -39,3 +39,8 @@ export function isAgentKind(value: unknown): value is AgentKind {
 export function agentDefinition(agent: AgentKind): AgentDefinition {
   return AGENT_DEFINITIONS[agent];
 }
+
+/** High-risk full access is currently offered only for DeepSeek Harness. */
+export function supportsFullAccess(agent: AgentKind): boolean {
+  return agent === 'deepseek';
+}

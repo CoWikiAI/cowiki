@@ -52,6 +52,8 @@ export type AgentSnapshot = {
   title: string;
   spaceSlug: string;
   mode: AgentMode;
+  /** High-risk opt-in: DSH runs with danger-full-access for this session. */
+  fullAccess?: boolean;
   changeId: string | null;
   threadId: string | null;
   /** The model the Agent reports it is using. */

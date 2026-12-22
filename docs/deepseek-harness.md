@@ -41,11 +41,14 @@ If DSH reports `no API key for provider route "deepseek-official"`, pick a
 `DeepSeek Account · …` model in the picker. If no account route is listed,
 sign in to DeepSeek Harness Desktop again and re-check the Agent.
 
-## Isolated Agent Change and review
+## Isolation, permissions and review
 
-DeepSeek Harness runs **only in a New Agent Change** (an isolated worktree).
-The Current Draft option is not offered for DSH and the backend rejects a Live
-DSH session, so every edit goes through CoWiki's diff review and merge.
+By default DeepSeek Harness runs in **New Agent Change** (an isolated worktree)
+with DSH's `workspace-write` sandbox and `ask` approval policy. CoWiki pins
+`DSH_PERMISSION_MODE=workspace-write` for Standard sessions, so an inherited
+`DSH_PERMISSION_MODE` in the environment cannot silently widen them. The
+Current Draft option is not offered in Standard and the backend rejects a Live
+DSH session, so expected edits go through CoWiki's diff review and merge.
 
 Rationale: in the verified DSH build, a workspace write tool call executed
 without asking CoWiki for a `session/request_permission` approval. DSH owns its
@@ -61,9 +64,7 @@ on Spaces you trust, keep Git checkpoints, and do not treat the worktree as
 protection from a misbehaving or prompt-injected Agent. The same probe also ran
 a `pwsh` tool call, which failed under the default Windows `workspace-write`
 sandbox with `sandbox-local: windows-acl workspace grant failed` (Win32 5);
-DSH's error suggested running with `danger-full-access`. CoWiki v1 does not
-change DSH's permission mode (`DSH_PERMISSION_MODE` stays at DSH's default); a
-full-access opt-in is under discussion in issue #224.
+DSH's error suggested running with `danger-full-access` (see Full access below).
 
 A new Agent Change is created the same way as for other Agents; the Agent name
 in its title is "DeepSeek Harness". The isolated worktree also gets its own
@@ -71,6 +72,35 @@ Space-scoped `cowiki` MCP server, so `get_space_context`, `search_pages`,
 `hybrid_search`, `get_page`, `list_backlinks`, `list_broken_links` and
 `validate_okf` are available during the task. Only `--mcp` retrieval is
 mounted in v1.
+
+### Full access (high risk)
+
+DeepSeek Harness has a per-session, **default-off** full-access opt-in. The
+person must click **Enable full access…**, read the blocking risk dialog and
+tick its acknowledgment before **Enable full access** becomes clickable.
+When enabled:
+
+- CoWiki launches DSH with `DSH_PERMISSION_MODE=danger-full-access` (DSH's
+  full-access sandbox plus approval policy `never`).
+- **Current Draft** becomes selectable in addition to New Agent Change. Choosing
+  Current Draft writes directly to real files with no diff review or merge.
+  Staying in New Agent Change keeps the review flow, but DSH's tools are not
+  confined to the worktree (see above).
+- The new-session form and the active session show warning copy / a **Full
+  access** badge. The dialog lists the risks: files outside the workspace,
+  local commands, network access, no per-action approvals for CoWiki to
+  intercept, direct Draft edits, possibly irreversible effects, and that the
+  choice is for this session only.
+- The choice is stored on that session for audit/resume. New sessions start in
+  Standard and require confirmation again; backend Live DSH sessions are
+  rejected unless the explicit `fullAccess` flag is present (and the flag is
+  rejected for Agents other than DeepSeek Harness).
+- Closing full access returns to Standard and moves a live Draft draft back to
+  New Agent Change.
+
+Use full access only in trusted workspaces, ideally a disposable test Space and
+with a commit or backup, because DSH may run commands and change files without
+CoWiki being able to pause or undo them.
 
 ## Space instructions
 
@@ -131,9 +161,9 @@ Suggested check (macOS / Linux):
 2. Run CoWiki from this branch (`cd web && npm ci && npm run desktop:dev`) or
    install the PR's build.
 3. Open a Space. In the Agent panel choose **DeepSeek Harness**. Confirm the
-   location is fixed to **New Agent Change** and the model picker shows
-   `DeepSeek Account · …`; the default should be
-   `DeepSeek Account · DeepSeek-V4.1-Flash`.
+   standard permission is selected, the location is fixed to **New Agent
+   Change**, and the model picker shows `DeepSeek Account · …`; the default
+   should be `DeepSeek Account · DeepSeek-V4.1-Flash`.
 4. Send a short message (e.g. ask it to reply `OK`). Confirm the reply appears
    and the model label matches.
 5. Ask it to edit a test page in the Agent Change, confirm the file change is
@@ -142,6 +172,11 @@ Suggested check (macOS / Linux):
    MCP tools to search for …") and confirm tool calls succeed.
 7. Optional: reopen the session after quitting CoWiki and send another message
    to check `session/resume`.
+8. Optional, in a disposable test Space only: click **Enable full access…** and
+   confirm the dialog cannot be confirmed until the risk checkbox is ticked,
+   that enabling it unlocks **Current Draft** with a visible **Full access**
+   badge/warning, and that **Disable full access** returns to **New Agent
+   Change**. Please do not use full access on real work for this test.
 
 Report OS version, DSH version, steps and results (including screenshots for
 failures) on the pull request or issue #224.
@@ -154,6 +189,6 @@ failures) on the pull request or issue #224.
 | "DeepSeek Harness is not completely installed at …" | The `dsh.cmd` wrapper exists but `DeepSeek Harness.exe` or `app.asar` is missing; reinstall DSH. |
 | `no API key for provider route "deepseek-official"` | Pick a `DeepSeek Account · …` model; the account route requires DSH Desktop to be signed in. |
 | DSH exits immediately | Run `dsh --version` and `dsh acp` in a terminal to see DSH's own error; update DSH if ACP is missing. |
-| `pwsh` fails with `sandbox-local: windows-acl workspace grant failed` | DSH's default Windows `workspace-write` sandbox could not set the ACL grant for the workspace; DSH suggests `danger-full-access`. CoWiki v1 does not change DSH's permission mode. |
+| `pwsh` fails with `sandbox-local: windows-acl workspace grant failed` | DSH's Standard Windows `workspace-write` sandbox could not set the ACL grant for the workspace. If you trust the Space, enable **Full access** for the session; CoWiki then launches DSH with `danger-full-access` and no per-action approval prompts. |
 | No model picker options | Re-check the Agent; DSH reports models only from `session/new` `configOptions`. |
 | Terminal does not support DSH | Expected: DSH Desktop has no TUI profile; use the Agent sidebar. |
