@@ -110,8 +110,8 @@ impl SessionState {
         }
     }
 
-    fn blocks_close(&self, space_slug: &str, change_id: &str) -> bool {
-        self.snapshot.space_slug == space_slug
+    fn blocks_close(&self, space_id: &str, change_id: &str) -> bool {
+        self.space_id == space_id
             && match self.snapshot.mode {
                 AgentMode::Live => true,
                 AgentMode::Background => self.snapshot.change_id.as_deref() == Some(change_id),
@@ -387,10 +387,22 @@ impl AgentRuntime {
     }
 
     fn session(&self, session_id: &str) -> Result<Arc<Session>, String> {
-        lock(&self.inner.sessions)?
+        let session = lock(&self.inner.sessions)?
             .get(session_id)
             .cloned()
-            .ok_or_else(|| "This Agent session no longer exists".to_string())
+            .ok_or_else(|| "This Agent session no longer exists".to_string())?;
+        // A restored checkout can have a new slug if another Space claimed
+        // its old one. Always resolve the registration by its stable ID.
+        let id = lock(&session.state)?.space_id.clone();
+        let space = self
+            .inner
+            .engine
+            .list_spaces()?
+            .into_iter()
+            .find(|space| space.id == id)
+            .ok_or_else(|| "This Agent session's Space is not registered".to_string())?;
+        lock(&session.state)?.snapshot.space_slug = space.slug;
+        Ok(session)
     }
 
     fn publish(&self, session: &Arc<Session>, snapshot: AgentSnapshot) {
@@ -549,6 +561,7 @@ impl AgentRuntime {
     }
 
     pub fn list_sessions(&self, space_slug: &str) -> Result<Vec<AgentSnapshot>, String> {
+        let space = self.inner.engine.find_space(space_slug)?;
         let sessions = lock(&self.inner.sessions)?
             .values()
             .cloned()
@@ -556,13 +569,14 @@ impl AgentRuntime {
         let mut snapshots = sessions
             .iter()
             .filter_map(|session| {
-                session
-                    .state
-                    .lock()
-                    .ok()
-                    .map(|state| state.snapshot.clone())
+                let state = session.state.lock().ok()?;
+                if state.space_id != space.id {
+                    return None;
+                }
+                let mut snapshot = state.snapshot.clone();
+                snapshot.space_slug.clone_from(&space.slug);
+                Some(snapshot)
             })
-            .filter(|snapshot| snapshot.space_slug == space_slug)
             .collect::<Vec<_>>();
         snapshots.sort_by_key(|snapshot| std::cmp::Reverse(snapshot.updated_at));
         Ok(snapshots)
@@ -826,7 +840,8 @@ impl AgentRuntime {
             },
             instructions: format!("{SPACE_PROTOCOL} {}", terminal_mode.prompt()),
             mcp: self.inner.mcp.clone().map(|mut mcp| {
-                mcp.args.extend(["--space".to_string(), slug.clone()]);
+                mcp.args
+                    .extend(crate::mcp::scope_args(&slug, change_id.as_deref()));
                 mcp
             }),
             model: model.clone(),
@@ -1228,6 +1243,7 @@ impl AgentRuntime {
         space_slug: &str,
         change_id: &str,
     ) -> Result<ClosePreparation, String> {
+        let space = self.inner.engine.find_space(space_slug)?;
         let sessions = lock(&self.inner.sessions)?
             .values()
             .cloned()
@@ -1240,9 +1256,10 @@ impl AgentRuntime {
         };
         for session in sessions {
             let mut state = lock(&session.state)?;
-            if !state.blocks_close(space_slug, change_id) {
+            if !state.blocks_close(&space.id, change_id) {
                 continue;
             }
+            state.snapshot.space_slug.clone_from(&space.slug);
             if state.snapshot.status.is_busy() {
                 let live = state.snapshot.mode == AgentMode::Live;
                 drop(state);

@@ -31,6 +31,7 @@ const MAX_COLS: u16 = 500;
 const MIN_ROWS: u16 = 5;
 const MAX_ROWS: u16 = 200;
 const MAX_TASK_PROMPT_BYTES: usize = 8 * 1024;
+const MAX_CAPTURED_COMMAND_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
@@ -159,6 +160,15 @@ struct TerminalIdentity {
 }
 
 impl TerminalIdentity {
+    fn mcp_args(&self) -> Vec<String> {
+        let mut args = vec!["--mcp".to_string()];
+        args.extend(crate::mcp::scope_args(
+            &self.space_slug,
+            self.change_id.as_deref(),
+        ));
+        args
+    }
+
     fn scope(&self) -> ExecutionScope {
         match self.change_id.as_deref() {
             Some(change_id) => ExecutionScope::background(&self.space_slug, change_id),
@@ -429,7 +439,6 @@ fn terminal_create_blocking(
         request.change_id.as_deref(),
         &request.cwd,
     )?;
-    let space = local_engine.find_space(&request.space_slug)?;
     validate_initial_command(request.agent, request.initial_command.as_deref())?;
     validate_terminal_agent(request.agent)?;
     if request.intent == TerminalIntent::Login
@@ -466,14 +475,14 @@ fn terminal_create_blocking(
     let executable = std::env::current_exe()
         .map_err(|error| format!("cannot locate CoWiki MCP executable: {error}"))?;
     if matches!(request.agent, AgentKind::Antigravity) {
-        ensure_antigravity_mcp_config(&cwd, &executable, &space.slug)?;
+        ensure_antigravity_mcp_config(&cwd, &executable, &identity)?;
     }
     let task_prompt = validate_task_prompt(request.task_prompt.as_deref())?;
     let agent_launch = build_agent_command(
         request.agent,
         request.mode,
         request.intent,
-        &space.slug,
+        &identity,
         &agent_executable,
         &executable,
         task_prompt.as_deref(),
@@ -558,7 +567,12 @@ fn validate_task_prompt(value: Option<&str>) -> Result<Option<String>, String> {
     Ok(Some(value.to_string()))
 }
 
-pub(crate) const SPACE_PROTOCOL: &str = "You are maintaining a CoWiki knowledge Space. Markdown files are the source of truth. Follow the Open Knowledge Format, the Space's own rules, and its arbitrary OKF hierarchy; never invent fixed wiki, entities, or concepts directories. Local maintenance never requires a CoWiki API key or server. Before answering about the Space, search and read the relevant pages, then cite their relative paths. When the cowiki MCP tools are available, use them for retrieval; otherwise use normal file and text-search tools. Before claiming that knowledge is absent, search and list evidence first. Raw sources are immutable. Integrate durable knowledge into the maintained wiki, reconcile contradictions, keep links/index/log consistent, and make every change reversible. Re-read a file immediately before editing it; never silently overwrite concurrent human changes. Do not commit, checkout, merge, push, or edit CoWiki SQLite metadata.";
+pub(crate) const SPACE_PROTOCOL: &str = concat!(
+    "You are maintaining a CoWiki knowledge Space. Markdown files are the source of truth. Follow the Open Knowledge Format, the Space's own rules, and its arbitrary OKF hierarchy; never invent fixed wiki, entities, or concepts directories. Local maintenance never requires a CoWiki API key or server. Before answering about the Space, search and read the relevant pages, then cite their relative paths. When the cowiki MCP tools are available, use them for retrieval; otherwise use normal file and text-search tools. Before claiming that knowledge is absent, search and list evidence first. Raw sources are immutable. Integrate durable knowledge into the maintained wiki, reconcile contradictions, keep links/index/log consistent, and make every change reversible. Re-read a file immediately before editing it; never silently overwrite concurrent human changes. Do not commit, checkout, merge, push, or edit CoWiki SQLite metadata.",
+    " In Markdown tasks preserve [assignee:: @name], [assigned-by:: @name] and the cowiki-task ID.",
+    " When asked to link an existing GitHub issue, add [#123](https://github.com/owner/repo/issues/123)",
+    " using the confirmed issue URL on that same line. Do not create, close or synchronize issues."
+);
 
 const AGENT_PROMPT_ENV: &str = "COWIKI_AGENT_PROMPT";
 const CLAUDE_MCP_CONFIG_ENV: &str = "COWIKI_CLAUDE_MCP_CONFIG";
@@ -655,7 +669,7 @@ fn build_agent_command(
     agent: AgentKind,
     mode: TerminalMode,
     intent: TerminalIntent,
-    space_slug: &str,
+    identity: &TerminalIdentity,
     agent_executable: &Path,
     executable: &Path,
     task_prompt: Option<&str>,
@@ -664,7 +678,7 @@ fn build_agent_command(
         return AgentLaunchCommand::new(agent_executable, &[lit("login")], Vec::new());
     }
     let executable_text = executable.to_string_lossy();
-    let mcp_args = vec!["--mcp", "--space", space_slug];
+    let mcp_args = identity.mcp_args();
     let prompt = match task_prompt {
         Some(task) => format!(
             "{SPACE_PROTOCOL} {} The app assigned this current task; begin with it now:\n{task}",
@@ -1146,16 +1160,75 @@ fn prepare_probe_command(command: &mut Command) {
         .stderr(Stdio::piped());
 }
 
-fn run_command_with_timeout(
+type PipeDrainHandle = std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>>;
+
+fn spawn_pipe_drain<R: Read + Send + 'static>(
+    reader: Option<R>,
+    max_bytes: usize,
+) -> Option<PipeDrainHandle> {
+    let mut reader = reader?;
+    Some(std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let mut truncated = false;
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => return Ok((output, truncated)),
+                Ok(count) => {
+                    let remaining = max_bytes.saturating_sub(output.len());
+                    if remaining > 0 {
+                        output.extend_from_slice(&chunk[..count.min(remaining)]);
+                    }
+                    if count > remaining {
+                        truncated = true;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }))
+}
+
+fn finish_pipe_drain(handle: Option<PipeDrainHandle>) -> Result<Vec<u8>, String> {
+    match handle {
+        None => Ok(Vec::new()),
+        Some(handle) => {
+            let (output, truncated) = handle
+                .join()
+                .map_err(|_| "Command output reader thread panicked".to_string())?
+                .map_err(|error| error.to_string())?;
+            if truncated {
+                return Err(format!(
+                    "Command output exceeded {} byte limit",
+                    MAX_CAPTURED_COMMAND_OUTPUT_BYTES
+                ));
+            }
+            Ok(output)
+        }
+    }
+}
+
+pub(crate) fn run_command_with_timeout(
     mut command: Command,
     timeout: Duration,
     timeout_error: String,
 ) -> Result<Output, String> {
     let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let stdout_handle = spawn_pipe_drain(child.stdout.take(), MAX_CAPTURED_COMMAND_OUTPUT_BYTES);
+    let stderr_handle = spawn_pipe_drain(child.stderr.take(), MAX_CAPTURED_COMMAND_OUTPUT_BYTES);
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait().map_err(|error| error.to_string())? {
-            Some(_) => return child.wait_with_output().map_err(|error| error.to_string()),
+            Some(status) => {
+                let stdout = finish_pipe_drain(stdout_handle)?;
+                let stderr = finish_pipe_drain(stderr_handle)?;
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
             None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             None => {
                 let _ = child.kill();
@@ -1224,7 +1297,7 @@ fn shell_quote(value: &str) -> String {
 fn ensure_antigravity_mcp_config(
     cwd: &Path,
     executable: &Path,
-    space_slug: &str,
+    identity: &TerminalIdentity,
 ) -> Result<(), String> {
     let agents_dir = cwd.join(".agents");
     let config_path = agents_dir.join("mcp_config.json");
@@ -1272,7 +1345,7 @@ fn ensure_antigravity_mcp_config(
         "cowiki".to_string(),
         serde_json::json!({
             "command": executable.to_string_lossy(),
-            "args": ["--mcp", "--space", space_slug],
+            "args": identity.mcp_args(),
         }),
     );
 
@@ -1518,9 +1591,10 @@ fn add_shell_command_args(command: &mut CommandBuilder, shell: &Path, agent_comm
 mod tests {
     use super::{
         build_agent_command, ensure_antigravity_mcp_config, normalized_pty_size,
-        resolve_terminal_cwd, validate_initial_command, validate_session_id, validate_task_prompt,
-        validate_terminal_agent, AgentArgument, AgentKind, TerminalIdentity, TerminalIntent,
-        TerminalMode, TerminalState, MAX_TASK_PROMPT_BYTES,
+        resolve_terminal_cwd, run_command_with_timeout, validate_initial_command,
+        validate_session_id, validate_task_prompt, validate_terminal_agent, AgentArgument,
+        AgentKind, TerminalIdentity, TerminalIntent, TerminalMode, TerminalState,
+        MAX_TASK_PROMPT_BYTES,
     };
     #[cfg(unix)]
     use super::{
@@ -1528,11 +1602,14 @@ mod tests {
         AgentReadinessStatus, TerminalPhase, TerminalSession,
     };
     use crate::local_engine::LocalEngine;
+    use std::io::Write;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     #[cfg(unix)]
     use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn clamps_terminal_dimensions() {
@@ -1656,6 +1733,13 @@ mod tests {
         assert!(validate_session_id("other:00000000-0000-0000-0000-000000000000").is_err());
     }
 
+    fn terminal_identity(change_id: Option<&str>) -> TerminalIdentity {
+        TerminalIdentity {
+            space_slug: "research-space".into(),
+            change_id: change_id.map(String::from),
+        }
+    }
+
     #[test]
     fn launches_agents_with_read_only_cowiki_mcp_and_maintenance_protocol() {
         let executable = Path::new("/Applications/CoWiki.app/Contents/MacOS/cowiki-desktop");
@@ -1663,7 +1747,7 @@ mod tests {
             AgentKind::Codex,
             TerminalMode::Live,
             TerminalIntent::Run,
-            "research-space",
+            &terminal_identity(None),
             Path::new("/opt/homebrew/bin/codex"),
             executable,
             Some("Organize sources/_encoded/example.md"),
@@ -1672,7 +1756,7 @@ mod tests {
             AgentKind::Claude,
             TerminalMode::Background,
             TerminalIntent::Run,
-            "research-space",
+            &terminal_identity(Some("change-1")),
             Path::new("/opt/homebrew/bin/claude"),
             executable,
             None,
@@ -1685,10 +1769,10 @@ mod tests {
             .environment_value("COWIKI_CODEX_MCP_COMMAND")
             .unwrap()
             .contains("mcp_servers.cowiki.command"));
-        assert!(codex
-            .environment_value("COWIKI_CODEX_MCP_ARGS")
-            .unwrap()
-            .contains("research-space"));
+        assert_eq!(
+            codex.environment_value("COWIKI_CODEX_MCP_ARGS"),
+            Some(r#"mcp_servers.cowiki.args=["--mcp","--space","research-space"]"#)
+        );
         assert!(codex
             .environment_value("COWIKI_AGENT_PROMPT")
             .unwrap()
@@ -1703,10 +1787,16 @@ mod tests {
             .contains("Organize sources/_encoded/example.md"));
         assert!(claude.shell_command().contains("--mcp-config"));
         assert!(claude.shell_command().contains("--append-system-prompt"));
-        assert!(claude
-            .environment_value("COWIKI_CLAUDE_MCP_CONFIG")
-            .unwrap()
-            .contains("cowiki"));
+        let config: serde_json::Value = serde_json::from_str(
+            claude
+                .environment_value("COWIKI_CLAUDE_MCP_CONFIG")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            config["mcpServers"]["cowiki"]["args"],
+            serde_json::json!(["--mcp", "--space", "research-space", "--change", "change-1"])
+        );
         assert!(claude
             .environment_value("COWIKI_AGENT_PROMPT")
             .unwrap()
@@ -1720,7 +1810,7 @@ mod tests {
             AgentKind::Grok,
             TerminalMode::Live,
             TerminalIntent::Run,
-            "research-space",
+            &terminal_identity(None),
             Path::new("/opt/homebrew/bin/grok"),
             executable,
             None,
@@ -1729,7 +1819,7 @@ mod tests {
             AgentKind::Antigravity,
             TerminalMode::Live,
             TerminalIntent::Run,
-            "research-space",
+            &terminal_identity(None),
             Path::new("/opt/homebrew/bin/agy"),
             executable,
             None,
@@ -1738,7 +1828,7 @@ mod tests {
             AgentKind::OpenCode,
             TerminalMode::Live,
             TerminalIntent::Run,
-            "research-space",
+            &terminal_identity(None),
             Path::new("/opt/homebrew/bin/opencode"),
             executable,
             None,
@@ -1747,7 +1837,7 @@ mod tests {
             AgentKind::Hermes,
             TerminalMode::Live,
             TerminalIntent::Run,
-            "research-space",
+            &terminal_identity(None),
             Path::new("/opt/homebrew/bin/hermes"),
             executable,
             None,
@@ -1796,7 +1886,12 @@ mod tests {
         .unwrap();
         let executable = Path::new("/Applications/CoWiki.app/Contents/MacOS/cowiki-desktop");
 
-        ensure_antigravity_mcp_config(temp.path(), executable, "research-space").unwrap();
+        ensure_antigravity_mcp_config(
+            temp.path(),
+            executable,
+            &terminal_identity(Some("change-2")),
+        )
+        .unwrap();
 
         let config: serde_json::Value =
             serde_json::from_slice(&std::fs::read(agents_dir.join("mcp_config.json")).unwrap())
@@ -1808,7 +1903,7 @@ mod tests {
         );
         assert_eq!(
             config["mcpServers"]["cowiki"]["args"],
-            serde_json::json!(["--mcp", "--space", "research-space"])
+            serde_json::json!(["--mcp", "--space", "research-space", "--change", "change-2"])
         );
     }
 
@@ -1830,7 +1925,7 @@ mod tests {
                 agent,
                 TerminalMode::Live,
                 TerminalIntent::Run,
-                "notes",
+                &terminal_identity(None),
                 Path::new(r"C:\Agent files\agent.exe"),
                 executable,
                 Some(task),
@@ -1862,7 +1957,7 @@ mod tests {
             AgentKind::Codex,
             TerminalMode::Live,
             TerminalIntent::Login,
-            "notes",
+            &terminal_identity(None),
             Path::new("codex.exe"),
             executable,
             None,
@@ -1880,7 +1975,7 @@ mod tests {
             AgentKind::Claude,
             TerminalMode::Background,
             TerminalIntent::Run,
-            "general-5371996c",
+            &terminal_identity(Some("change-1")),
             Path::new("/opt/homebrew/bin/claude"),
             executable,
             None,
@@ -2104,5 +2199,75 @@ mod tests {
             change.worktree_path.to_str().unwrap(),
         )
         .is_err());
+    }
+
+    #[test]
+    fn run_command_with_timeout_drains_large_piped_stdout_without_blocking() {
+        const CHILD_ENV: &str = "COWIKI_TEST_LARGE_STDOUT";
+        const LINE_COUNT: usize = 6_000;
+        if std::env::var_os(CHILD_ENV).is_some() {
+            let mut stdout = std::io::stdout().lock();
+            for index in 0..LINE_COUNT {
+                writeln!(stdout, "cowiki-member-{index:05}").unwrap();
+            }
+            stdout.flush().unwrap();
+            return;
+        }
+
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "terminal::tests::run_command_with_timeout_drains_large_piped_stdout_without_blocking",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let output =
+            run_command_with_timeout(command, Duration::from_secs(10), "timed out".to_string())
+                .expect("large stdout should drain concurrently without timing out");
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        let member_lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("cowiki-member-"))
+            .collect();
+        assert_eq!(member_lines.len(), LINE_COUNT);
+        assert_eq!(member_lines.first().copied(), Some("cowiki-member-00000"));
+        assert_eq!(member_lines.last().copied(), Some("cowiki-member-05999"));
+    }
+
+    #[test]
+    fn run_command_with_timeout_kills_hanging_child() {
+        const CHILD_ENV: &str = "COWIKI_TEST_HANG_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            std::thread::sleep(Duration::from_secs(10));
+            return;
+        }
+
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "terminal::tests::run_command_with_timeout_kills_hanging_child",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let started = Instant::now();
+        let error =
+            run_command_with_timeout(command, Duration::from_millis(200), "timed out".to_string())
+                .unwrap_err();
+        assert_eq!(error, "timed out");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "hanging child should be killed promptly"
+        );
     }
 }

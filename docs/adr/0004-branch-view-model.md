@@ -1,5 +1,12 @@
 # Branch View, Submission & Merge Model
 
+> **Status: Superseded.**
+> This ADR describes the retired v1 hosted `cowiki-server` model (`user/{id}`
+> working branches and `pr/{submission-id}` snapshots). In the current
+> local-first architecture, desktop Spaces edit the local working tree directly,
+> isolate background Agents in Git worktrees (**Agent Changes**), and publish to
+> CoWiki Cloud v2 (`cowiki-backend`) via Git-backed pull requests.
+
 ## The Problem
 
 In Team Spaces, a user sees a merged view of `main` (approved content) + their `user/{id}` branch (drafts). This creates several issues:

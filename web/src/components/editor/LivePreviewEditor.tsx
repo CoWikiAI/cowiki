@@ -3,11 +3,12 @@ import { EditorView, keymap, drawSelection } from '@codemirror/view';
 import { EditorState, Prec } from '@codemirror/state';
 import { history, defaultKeymap, historyKeymap, indentWithTab, simplifySelection } from '@codemirror/commands';
 import { indentUnit } from '@codemirror/language';
-import { markdown, markdownLanguage, markdownKeymap } from '@codemirror/lang-markdown';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { autocompletion, completionStatus } from '@codemirror/autocomplete';
 import type { CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 import { caretAfterMarkup, livePreview, livePreviewConfig, livePreviewTables } from './livePreview';
+import { markdownEditing } from './markdownEditing';
 import { WikiLink, Frontmatter } from './markdownExtensions';
 import { editorTheme, editorHighlighting } from './theme';
 
@@ -113,12 +114,14 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorHandle, LivePreview
             base: markdownLanguage,
             codeLanguages: languages,
             extensions: [WikiLink, Frontmatter],
+            addKeymap: false,
           }),
           editorTheme,
           editorHighlighting,
           livePreviewTables,
           livePreview,
           caretAfterMarkup,
+          markdownEditing,
           livePreviewConfig.of({
             onWikilink: (target) => callbacks.current.onWikilink?.(target),
             loadImage: (src) => (callbacks.current.loadImage
@@ -145,7 +148,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorHandle, LivePreview
               run: () => { callbacks.current.onRequestSave?.(); return true; },
             },
           ])),
-          keymap.of([...markdownKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
+          keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
           EditorView.domEventHandlers({
             blur: () => {
               // Switching to another window is not leaving the editor.

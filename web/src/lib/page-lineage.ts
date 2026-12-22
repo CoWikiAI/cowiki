@@ -53,13 +53,24 @@ function frontmatterSources(document: string): string[] {
   // serde_yaml emits indentless sequences after an Agent edit. Read literal
   // scalar nodes only, without expanding aliases or constructing nested data.
   try {
-    const header = parseDocument(match[1], { logLevel: 'silent' });
+    const header = parseDocument(match[1], { logLevel: 'silent', uniqueKeys: false });
     if (header.errors.length || !isMap(header.contents)) return [];
-    const sources: unknown = header.contents.get('sources', true);
+    // Tolerate unrelated duplicate metadata (e.g. repeated tags), but treat
+    // duplicate top-level `sources` declarations as ambiguous (matching Rust
+    // parse_metadata) rather than silently showing only the first key.
+    const sourcePairs = header.contents.items.filter(
+      (pair) => isScalar(pair.key) && pair.key.value === 'sources',
+    );
+    if (sourcePairs.length !== 1) return [];
+    const sources: unknown = sourcePairs[0].value;
     if (isScalar(sources) && typeof sources.value === 'string' && sources.value.includes(',')) {
-      // Only split legacy scalar lists when each part is a complete path.
-      const entries = sources.value.split(',').map(normalizeSourceRef);
-      if (entries.every((path): path is string => path !== null)) return [...new Set(entries)];
+      const whole = normalizeSourceRef(sources.value);
+      const parts = sources.value.split(',').map(normalizeSourceRef);
+      // Match Rust okf::source_references: keep a single filename containing
+      // a comma (e.g. "notes, 2026.md"), otherwise split legacy comma lists
+      // (including lists that mix local Markdown paths with external URLs).
+      if (whole && !parts.every((path) => path !== null)) return [whole];
+      return [...new Set(parts.filter((path): path is string => path !== null))];
     }
     const paths = new Set<string>();
     for (const item of isSeq(sources) ? sources.items : [sources]) {

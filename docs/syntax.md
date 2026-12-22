@@ -53,6 +53,15 @@ Legend: ✅ supported · 👁 shown, not specially handled · ⏳ planned · ✖
 | Math (`$…$`, `$$…$$`) | ⏳ | Shown as text today. |
 | Mermaid diagrams | ⏳ | Shown as code today. |
 
+### Presenting HTML
+
+Open an HTML file or an HTML code block in the reader. Select the fullscreen
+button in the upper-right corner of the preview. Press **Esc** or select the
+button again to return to the same slide without reloading it. If system
+fullscreen is unavailable, the preview fills the app window.
+
+![HTML preview with the fullscreen button in its upper-right corner](assets/html-fullscreen.png)
+
 ## Obsidian syntax
 
 | Syntax | Status | Notes |
@@ -95,10 +104,28 @@ ever rewrite that one line.
 | `📅 2026-11-24` · `⏳` · `🛫` · `✅` | Due, scheduled, start, done date (Obsidian Tasks). |
 | `🔺 ⏫ 🔼 🔽 ⏬` | Priority, highest to lowest. |
 | `[due:: 2026-11-24]`, `(scheduled:: …)` | Dataview inline fields. |
+| `[assignee:: @bob]` · `[assigned-by:: @alice]` | One current owner and the person who assigned the task. Plain mentions do not assign. |
 | Logseq markers | See above. |
 
 A task in a journal page without dates belongs to that day, so an unfinished
-item from yesterday's plan is overdue today.
+item from yesterday's plan is overdue today. **Today** shows today's tasks
+first, then overdue tasks from newest to oldest. **This week** lists the
+newest dates first within each status. **Upcoming** keeps the nearest dates
+first.
+
+![Tasks showing today, yesterday, two days ago, then an older task from the same plan](assets/tasks-newest-first.png)
+
+### Sharing tasks
+
+```markdown
+- [ ] Review draft [#42](https://github.com/org/repo/issues/42) [assignee:: @bob] [assigned-by:: @alice]
+```
+
+1. Connect the Space to a shared CoWiki Cloud Space to enable team task assignment and filters. Pure local Spaces stay personal and hide team assignment controls while still displaying any `[assignee:: @handle]` already present in a note.
+2. In a linked Space, use the person button on a task or while adding one to pick a Space member. Assignment edits the source line and adds a portable `<!-- cowiki-task:UUID -->` marker on first assignment. Keep it on edits; omit it when copying a task to start another.
+3. Share the file through the normal Space sync/review flow. After sync, refresh Tasks and select **My tasks** or **Assigned by me** to see open work across dates. Completing and reassigning work the same way.
+
+An agent can link an existing issue with an ordinary Markdown link on the task line. The first canonical github.com issue link is a shortcut in Tasks; status and ownership remain in the note. CoWiki does not create, close, or synchronize issues.
 
 ## Flashcards
 
@@ -106,20 +133,21 @@ item from yesterday's plan is overdue today.
 - What does the borrow checker enforce? #card #Rust/ownership
   - Ownership and borrowing rules
 - The {{cloze mitochondria}} makes energy for the cell #card #Biology
+
+#flashcards/Japanese
+食べる :: to eat
 ```
 
-- **A card** is a bullet tagged `#card` (or `[[card]]`); its indented
-  children are the answer. `{{cloze text}}` hides `text` on the question.
-- **Decks** (as in Anki): the card's own tags besides `#card`
-  (`#Rust/ownership` is a sub-deck of `Rust`), else the page's tags, else the
+- **Logseq-style cards**: a list item tagged `#card` (or `#card/Deck`, `#flashcard`, `[[card]]`), or containing `{{cloze text}}`; its indented children (list items or plain indented text) are the answer.
+- **Obsidian Spaced Repetition cards**: inside a page or section tagged `#flashcards` (or `#flashcards/Deck`), write `Question :: Answer` (or `:::` for bidirectional), or put `?` / `??` on its own line between question and answer.
+- **Decks** (as in Anki): the card's own tags besides `#card`/`#flashcards`
+  (`#Rust/ownership` or `#card/Rust/ownership` is a sub-deck of `Rust`), else the page's tags, else the
   page's folder, else *Unsorted*. A card with two tags is in both decks.
   Tags are not part of the question, so tagging a card keeps its history.
 - **Scheduling** follows Logseq's SM-5. Review history is personal: it is
   kept on each device, outside the Space, so reviewing never edits a note.
 
-Differs from Logseq: decks (Logseq has none; it filters by tag). Differs from
-Obsidian's Spaced Repetition plugin: no `Question::Answer` or `?` separator
-syntax yet (⏳).
+Differs from Logseq: decks (Logseq has none; it filters by tag) and Obsidian `::` / `?` cards are also supported.
 
 ## Journals
 

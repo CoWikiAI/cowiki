@@ -4,7 +4,6 @@ import { modifierKey } from '@/lib/platform';
 import { useNavigate, useLocation, useNavigationType } from 'react-router-dom';
 import {
   Bot,
-  Compass,
   FolderOpen, PanelLeft, MessageSquare, HardDrive, FolderInput, Cloud, UserPlus, ChevronLeft,
   ExternalLink, BookMarked,
 } from 'lucide-react';
@@ -21,7 +20,6 @@ import {
   listWorkspaces, listPages, getPage, createWorkspace, writePage, createFolder,
   renameWorkspace,
   deleteWorkspace,
-  listPublicWorkspaces, joinWorkspace,
   listSources, getSource, listReviews, renamePath, deletePath,
   getLocalWorkingDiff, listLocalAgentChanges,
   type Workspace, type PageMeta, type PageFull, type SourceItem, type SourceContent,
@@ -40,31 +38,26 @@ import {
 import { SpaceStatusMenu, type VersionSelection } from '../components/layout/SpaceStatusMenu';
 import { TopBarSlots } from '../components/layout/TopBarSlots';
 type CreateSpaceMode = 'choose' | 'local' | 'import';
-import { ReviewList } from '../components/review/ReviewList';
-import { ReviewDetail } from '../components/review/ReviewDetail';
+import { LocalReviewInbox } from '../components/review/LocalReviewInbox';
 import { LocalReviewDetail } from '../components/review/LocalReviewDetail';
 import {
   parseReviewRoute,
   reviewRoute,
   type ReviewTarget,
 } from '../components/review/review-navigation';
-import { MembersView } from '../components/views/MembersView';
 import { HistoryView } from '../components/views/HistoryView';
 import { LinksView } from '../components/views/LinksView';
-import { InviteDialog } from '../components/InviteDialog';
 import { PageEditor, type PageEditorHandle } from '../components/PageEditor';
 import { PageByline } from '../components/PageByline';
 import { PageReader } from '../components/PageReader';
-import { TransferDialog } from '../components/TransferDialog';
-import { NotificationsPage } from '../components/notifications/NotificationsPage';
 import { CloudNotificationsPage } from '../cloud/CloudNotificationsPage';
-import { notificationUnreadCount } from '../api';
 import { CommentsProvider, CommentsPanel, CommentsHeaderToggle, commentMarkdownComponents } from '../components/PageCommentsLayer';
 import { C } from '@/lib/design';
 import { useI18n } from '@/lib/I18nContext';
 import { apiOrigin, isDesktopClient } from '@/runtime';
 import { normalizeCloudSession } from '@/cloud/session';
 import { CloudSpaceDialog } from '@/components/cloud/CloudSpaceDialog';
+import { SpaceIconPicker } from '@/components/SpaceIconPicker';
 import { getCloudStatus, readHtmlAsset, type CloudSyncState } from '@/local-api';
 import { HtmlFileReader } from '../components/HtmlFileReader';
 import { ExcalidrawReader } from '../components/ExcalidrawDrawing';
@@ -131,7 +124,7 @@ import { ensureDatePage } from '@/lib/date-page';
 import { BUILTIN_PLUGINS } from '@/plugins/builtins';
 import { createPluginHost, createSpaceActivationTracker, type PluginHostOptions, type PluginSnapshot } from '@/plugins/host';
 import { createSpacePageAdapter, PluginUnavailableError } from '@/plugins/space-pages';
-import { applyTaskStatus, applyTaskToggle, insertTaskLine, type BoardStatus, type TaskItem } from '@/lib/tasks';
+import { applyTaskAssignment, applyTaskStatus, applyTaskToggle, insertTaskLine, type BoardStatus, type TaskItem } from '@/lib/tasks';
 import { flattenPages, parseWikilink, resolveWikilinkPath } from '@/lib/wikilinks';
 import { obsidianToReaderMarkdown, renderedLineOffset } from '@/lib/obsidian-markdown';
 import { pageFileName } from '@/lib/page-names';
@@ -166,7 +159,6 @@ type ActiveView =
   | { kind: 'source'; filename: string; content: SourceContent | null }
   | { kind: 'review-list'; workspaceSlug: string }
   | { kind: 'review-detail'; workspaceSlug: string; target: ReviewTarget }
-  | { kind: 'members'; workspaceSlug: string }
   | { kind: 'history'; workspaceSlug: string }
   | { kind: 'links'; workspaceSlug: string }
   | { kind: 'tasks'; workspaceSlug: string }
@@ -219,13 +211,13 @@ export function MainLayout() {
   const [activeView, setActiveView] = useState<ActiveView>(null);
   const [activeWorkspace, setActiveWorkspace] = useState<Workspace | null>(null);
   const [notifUnread, setNotifUnread] = useState(0);
-
-  // Cross-space unread badge for the rail; refreshed when opening the inbox.
-  useEffect(() => {
-    if (isRemoteAuth(auth)) notificationUnreadCount().then(setNotifUnread).catch(() => {});
-  }, [auth]);
   const articleRef = useRef<HTMLElement>(null);
   const pageEditorRef = useRef<PageEditorHandle>(null);
+  const journalFlushes = useRef(new Set<() => Promise<boolean>>());
+  const registerJournalFlush = useCallback((flush: () => Promise<boolean>) => {
+    journalFlushes.current.add(flush);
+    return () => { journalFlushes.current.delete(flush); };
+  }, []);
   const pageRequestSeq = useRef(0);
   const sourceRequestSeq = useRef(0);
   const persistedPageBody = useRef<string | null>(null);
@@ -399,11 +391,13 @@ export function MainLayout() {
   const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   const [newSlug, setNewSlug] = useState('');
+  const [newIcon, setNewIcon] = useState<string | null>(null);
   const [newLocalPath, setNewLocalPath] = useState('');
   const [creating, setCreating] = useState(false);
   const [showIngest, setShowIngest] = useState(false);
   const [showRename, setShowRename] = useState<Workspace | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [renameIcon, setRenameIcon] = useState<string | null>(null);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   useEffect(() => {
     if (!message) return;
@@ -431,10 +425,9 @@ export function MainLayout() {
     | null
   >(null);
 
-  // Team space management state
-  const [showInviteDialog, setShowInviteDialog] = useState<Workspace | null>(null);
-  const [showTransferDialog, setShowTransferDialog] = useState<Workspace | null>(null);
+  // Space deletion confirmation state
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<Workspace | null>(null);
+  const [removingSpace, setRemovingSpace] = useState(false);
 
   const userBranch = `user/${auth?.id}`;
   const cloudSession = useMemo(() => {
@@ -454,6 +447,15 @@ export function MainLayout() {
     () => cloudSession ? createCloudClient(cloudSession) : null,
     [cloudSession],
   );
+  // Cross-space Cloud unread badge for the rail; refreshed when opening the inbox.
+  useEffect(() => {
+    if (!cloudClient) return;
+    let cancelled = false;
+    cloudClient.notificationUnreadCount()
+      .then((res) => { if (!cancelled) setNotifUnread(res.count); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [cloudClient]);
   const [commentCloudSpace, setCommentCloudSpace] = useState<{ slug: string; id: string | null } | null>(null);
 
   useEffect(() => {
@@ -745,6 +747,10 @@ export function MainLayout() {
   const handleSelectWorkspace = async (ws: Workspace) => {
     if (activeWorkspace?.id === ws.id) return;
     if (editingPage && !(await flushBeforeLeave())) return;
+    openSpaceHome(ws);
+  };
+
+  const openSpaceHome = (ws: Workspace) => {
     pageRequestSeq.current += 1;
     sourceRequestSeq.current += 1;
     enterPluginSpace(ws);
@@ -913,7 +919,6 @@ export function MainLayout() {
         setActiveView({ kind: 'review-detail', workspaceSlug: ws.slug, target: view.target });
         navigate(reviewRoute(owner, ws.slug, view.target), { replace: true });
         break;
-      case 'members':
       case 'history':
         setActiveTab(view.kind);
         setActiveView({ kind: view.kind, workspaceSlug: ws.slug });
@@ -1056,10 +1061,12 @@ export function MainLayout() {
         desktop ? 'private' : 'public',
         desktop ? newLocalPath : undefined,
         desktop && createSpaceMode === 'local',
+        desktop ? newIcon : undefined,
       );
       setShowCreate(false);
       setNewName('');
       setNewSlug('');
+      setNewIcon(null);
       setNewLocalPath('');
       setCreateSpaceMode('choose');
       await loadWorkspaces();
@@ -1230,23 +1237,20 @@ export function MainLayout() {
     }
   };
 
-  const toggleTaskInPage = async (task: TaskItem) => {
+  const editTaskInPage = async (task: TaskItem, edit: (body: string) => string) => {
     const ws = activeWorkspace;
     if (!ws) return;
     const conceptId = conceptIdFromPath(task.path);
     const page = await getPage(conceptId, userBranch, ws.slug, 'wiki');
-    const updated = applyTaskToggle(page.body, task, dateKey(new Date()));
+    const updated = edit(page.body);
     await writePage(conceptId, updated, userBranch, ws.slug, 'wiki', page.body);
   };
 
-  const setTaskStatusInPage = async (task: TaskItem, status: BoardStatus) => {
-    const ws = activeWorkspace;
-    if (!ws) return;
-    const conceptId = conceptIdFromPath(task.path);
-    const page = await getPage(conceptId, userBranch, ws.slug, 'wiki');
-    const updated = applyTaskStatus(page.body, task, status, dateKey(new Date()));
-    await writePage(conceptId, updated, userBranch, ws.slug, 'wiki', page.body);
-  };
+  const toggleTaskInPage = (task: TaskItem) =>
+    editTaskInPage(task, body => applyTaskToggle(body, task, dateKey(new Date())));
+
+  const setTaskStatusInPage = (task: TaskItem, status: BoardStatus) =>
+    editTaskInPage(task, body => applyTaskStatus(body, task, status, dateKey(new Date())));
 
   /** Today's journal entry in the active Space, created from its template when missing. */
   const ensureTodayEntry = async (ws: Workspace) => {
@@ -1388,10 +1392,6 @@ export function MainLayout() {
           setActiveView({ kind: 'review-list', workspaceSlug: ws.slug });
           navigate(reviewRoute(owner, ws.slug));
           break;
-        case 'members':
-          setActiveView({ kind: 'members', workspaceSlug: ws.slug });
-          navigate(`/${owner}/${ws.slug}/members`);
-          break;
         case 'history':
           setActiveView({ kind: 'history', workspaceSlug: ws.slug });
           navigate(`/${owner}/${ws.slug}/history`);
@@ -1453,38 +1453,82 @@ export function MainLayout() {
     e.preventDefault();
     if (!renameValue.trim() || !showRename) return;
     try {
-      await renameWorkspace(showRename.slug, renameValue.trim());
+      const updated = await renameWorkspace(showRename.slug, renameValue.trim(), renameIcon);
+      const nextIcon = updated.icon ?? null;
+      setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? { ...w, ...updated, icon: nextIcon } : w)));
+      setActiveWorkspace((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated, icon: nextIcon } : prev));
       setShowRename(null);
       setRenameValue('');
-      loadWorkspaces();
-    } catch {
-      setMessage({ text: 'Failed to rename workspace', type: 'error' });
+      setRenameIcon(null);
+    } catch (error) {
+      setMessage({ text: error instanceof Error ? error.message : t('Failed to rename space'), type: 'error' });
     }
   };
 
-  // Handle invite submission
-  const handleInviteSuccess = (msg: string) => {
-    setMessage({ text: msg, type: 'success' });
-  };
-  const handleInviteError = (msg: string) => {
-    setMessage({ text: msg, type: 'error' });
-  };
-
   const handleDeleteWorkspace = async () => {
-    if (!showDeleteConfirm) return;
-    const deletedSlug = showDeleteConfirm.slug;
+    if (!showDeleteConfirm || removingSpace) return;
+    const target = showDeleteConfirm;
+    const deletedSlug = target.slug;
+    const isLocalSpace = desktop && !!target.localPath;
+    setRemovingSpace(true);
     try {
+      if (activeWorkspace?.id === target.id) {
+        // The editor writes by slug. Once unregistered even an unmount
+        // flush would fail, so keep the editor mounted on any save error.
+        const saved = await Promise.all(Array.from(journalFlushes.current, (flush) => flush()));
+        if (saved.includes(false) || !(await flushBeforeLeave())) {
+          setShowDeleteConfirm(null);
+          return;
+        }
+      }
       await deleteWorkspace(deletedSlug);
+      for (const [key, url] of assetUrls.current) {
+        if (key.startsWith(`${deletedSlug}\0`)) {
+          URL.revokeObjectURL(url);
+          assetUrls.current.delete(key);
+        }
+      }
       activeAgentChangeIdsRef.current.delete(deletedSlug);
       for (const key of [...closedAgentChangesRef.current]) {
         if (key.startsWith(`${deletedSlug}\0`)) closedAgentChangesRef.current.delete(key);
       }
       setViewHistory((history) => forgetSpace(history, deletedSlug));
       setShowDeleteConfirm(null);
-      loadWorkspaces();
-      setMessage({ text: 'Workspace deleted.', type: 'success' });
-    } catch {
-      setMessage({ text: 'Failed to delete workspace', type: 'error' });
+      const remaining = workspaces.filter((w) => w.id !== target.id);
+      setWorkspaces(remaining);
+      setSpacePages((prev) => {
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
+      setSpaceSources((prev) => {
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
+      if (activeWorkspace?.id === target.id) {
+        if (remaining.length > 0) {
+          openSpaceHome(remaining[0]);
+        } else {
+          setActiveWorkspace(null);
+          setActiveView(null);
+          navigate('/', { replace: true });
+        }
+      }
+      setMessage({
+        text: isLocalSpace
+          ? t('Space removed from CoWiki. Local files were kept on disk.')
+          : t('Workspace deleted.'),
+        type: 'success',
+      });
+    } catch (error) {
+      setShowDeleteConfirm(null);
+      setMessage({
+        text: error instanceof Error ? error.message : typeof error === 'string' ? error : (isLocalSpace ? t('Failed to remove space') : t('Failed to delete workspace')),
+        type: 'error',
+      });
+    } finally {
+      setRemovingSpace(false);
     }
   };
 
@@ -1713,7 +1757,7 @@ export function MainLayout() {
     ? t('Journals')
     : activeView?.kind === 'page' && activeView.content ? activeView.content.title : null;
   const showOverview = !!activeWorkspace && onStartPage;
-  const mainScrolls = !!activeView && ['review-list', 'review-detail', 'members', 'history', 'links', 'notifications'].includes(activeView.kind);
+  const mainScrolls = !!activeView && ['review-list', 'review-detail', 'history', 'links', 'notifications'].includes(activeView.kind);
   const journalPaths = useMemo(() => activeFlatPages.map((page) => page.path), [activeFlatPages]);
   const journalSpaceSlug = activeWorkspace?.slug ?? '';
   const readJournal = useCallback(
@@ -1813,7 +1857,7 @@ export function MainLayout() {
           creating={creating}
           error={message?.type === 'error' ? message.text : null}
           onOpenFolder={() => {
-            setShowCreate(true); setCreateSpaceMode('choose'); setNewName(''); setNewSlug(''); setNewLocalPath('');
+            setShowCreate(true); setCreateSpaceMode('choose'); setNewName(''); setNewSlug(''); setNewIcon(null); setNewLocalPath('');
           }}
         />
         <CreateSpaceDialog
@@ -1822,12 +1866,14 @@ export function MainLayout() {
           creating={creating}
           name={newName}
           slug={newSlug}
+          icon={newIcon}
           localPath={newLocalPath}
           mode={createSpaceMode}
           onModeChange={setCreateSpaceMode}
           onOpenChange={setShowCreate}
           onNameChange={handleNameChange}
           onSlugChange={setNewSlug}
+          onIconChange={setNewIcon}
           onChooseFolder={() => { void handleChooseLocalFolder(); }}
           onSubmit={handleCreateWorkspace}
           onImportObsidian={() => { setShowCreate(false); setObsidianImportOpen(true); }}
@@ -1854,19 +1900,20 @@ export function MainLayout() {
             onSelectWorkspace={handleSelectWorkspace}
             onCreateWorkspace={() => {
               if (desktop) {
-                setShowCreate(true); setCreateSpaceMode('choose'); setNewName(''); setNewSlug(''); setNewLocalPath(''); return;
+                setShowCreate(true); setCreateSpaceMode('choose'); setNewName(''); setNewSlug(''); setNewIcon(null); setNewLocalPath(''); return;
               }
               if (!hasAuth(auth)) { navigate('/login'); return; }
-              setShowCreate(true); setNewName(''); setNewSlug('');
+              setShowCreate(true); setNewName(''); setNewSlug(''); setNewIcon(null);
             }}
             onSettings={() => openSettings('app')}
-            onDiscover={() => { setActiveView(null); navigate('/discover'); }}
+            onDiscover={() => undefined}
             onLogout={handleLogout}
             onConnectCloud={() => navigate('/login')}
-            notifUnread={notifUnread}
+            notifUnread={cloudClient ? notifUnread : 0}
             onShowNotifications={() => setActiveView({ kind: 'notifications' })}
             showBell={isRemoteAuth(auth)}
             showCloudActions={isRemoteAuth(auth)}
+            showDiscover={false}
           />
 
           {/* Secondary Panel */}
@@ -1902,6 +1949,21 @@ export function MainLayout() {
                 pluginActions={pluginActions.filter((action) => action.id !== 'journal:today')}
                 onPluginAction={(id) => { void dispatchPluginAction(id); }}
                 journals={journalsAvailable}
+                onRenameSpace={
+                  activeWorkspace && ((desktop && !!activeWorkspace.localPath) || (!desktop && isOwner && !personal))
+                    ? () => {
+                        setShowRename(activeWorkspace);
+                        setRenameValue(activeWorkspace.name);
+                        setRenameIcon(activeWorkspace.icon ?? null);
+                      }
+                    : undefined
+                }
+                onRemoveSpace={
+                  activeWorkspace && ((desktop && !!activeWorkspace.localPath) || (!desktop && isOwner && !personal))
+                    ? () => setShowDeleteConfirm(activeWorkspace)
+                    : undefined
+                }
+                removeSpaceLabel={desktop && activeWorkspace?.localPath ? 'Remove Space' : 'Delete Workspace'}
                 onCollapse={() => setSidebarLayout((current) => ({ ...current, collapsed: true }))}
               />
               <div
@@ -2090,7 +2152,7 @@ export function MainLayout() {
 
             {/* Content */}
             <div style={{ flex: 1, padding: '36px 56px 56px', position: 'relative' }}>
-              {/* Notifications (cross-space inbox) */}
+              {/* Notifications (cross-space Cloud inbox) */}
               {activeView?.kind === 'notifications' ? (
                 cloudClient && cloudSession ? (
                   <CloudNotificationsPage
@@ -2100,59 +2162,38 @@ export function MainLayout() {
                     embedded
                     onUnreadChange={setNotifUnread}
                   />
-                ) : <NotificationsPage onUnreadChange={setNotifUnread} />
+                ) : null
 
               /* Review detail */
-              ) : activeView?.kind === 'review-detail' ? (
-                activeView.target.kind === 'cloud' ? (
-                  <ReviewDetail
-                    workspaceSlug={activeView.workspaceSlug}
-                    submissionId={activeView.target.submissionId}
-                    onBack={() => handleTabChange('reviews')}
-                    onActioned={() => setReviewRefreshKey((k) => k + 1)}
-                  />
-                ) : (
-                  <LocalReviewDetail
-                    workspaceSlug={activeView.workspaceSlug}
-                    target={activeView.target}
-                    onDraftChanged={() => {
-                      if (!activeWorkspace || activeWorkspace.slug !== activeView.workspaceSlug) return;
-                      void loadSpacePages(activeWorkspace);
-                      void loadSpaceSources(activeWorkspace);
-                    }}
-                    onReviewsChanged={() => setReviewRefreshKey((key) => key + 1)}
-                    onAgentChangeClosed={(changeId) => markAgentChangeClosed(activeView.workspaceSlug, changeId)}
-                    onContinueAgent={(change: AgentChange) => {
-                      setAgentPanelOpen(true);
-                      setAgentOpenRequest({
-                        requestId: crypto.randomUUID(),
-                        kind: 'existing-change',
-                        agent: clientSettings.defaultAgent,
-                        changeId: change.id,
-                        worktreePath: change.worktreePath,
-                      });
-                    }}
-                  />
-                )
+              ) : activeView?.kind === 'review-detail' && activeView.target.kind !== 'cloud' ? (
+                <LocalReviewDetail
+                  workspaceSlug={activeView.workspaceSlug}
+                  target={activeView.target}
+                  onDraftChanged={() => {
+                    if (!activeWorkspace || activeWorkspace.slug !== activeView.workspaceSlug) return;
+                    void loadSpacePages(activeWorkspace);
+                    void loadSpaceSources(activeWorkspace);
+                  }}
+                  onReviewsChanged={() => setReviewRefreshKey((key) => key + 1)}
+                  onAgentChangeClosed={(changeId) => markAgentChangeClosed(activeView.workspaceSlug, changeId)}
+                  onContinueAgent={(change: AgentChange) => {
+                    setAgentPanelOpen(true);
+                    setAgentOpenRequest({
+                      requestId: crypto.randomUUID(),
+                      kind: 'existing-change',
+                      agent: clientSettings.defaultAgent,
+                      changeId: change.id,
+                      worktreePath: change.worktreePath,
+                    });
+                  }}
+                />
 
               /* Review list */
               ) : activeView?.kind === 'review-list' ? (
-                <ReviewList
+                <LocalReviewInbox
                   workspaceSlug={activeView.workspaceSlug}
                   onOpen={openReviewDetail}
                   refreshKey={reviewRefreshKey}
-                />
-
-              /* Members */
-              ) : activeView?.kind === 'members' && activeWorkspace ? (
-                <MembersView
-                  workspaceSlug={activeWorkspace.slug}
-                  canManage={isOwner || activeWorkspace.role === 'manager'}
-                  currentUserRole={activeWorkspace.role}
-                  currentUserId={auth?.id || ''}
-                  isOwner={isOwner}
-                  onInvite={() => setShowInviteDialog(activeWorkspace)}
-                  onTransfer={() => setShowTransferDialog(activeWorkspace)}
                 />
 
               /* Space history */
@@ -2167,6 +2208,10 @@ export function MainLayout() {
               ) : activeView?.kind === 'tasks' && activeWorkspace ? (
                 <div className="scroll-pane" style={{ position: 'absolute', inset: 0, padding: '36px 56px 56px' }}>
                   <TasksView
+                    key={`${activeWorkspace.id}:${auth?.id ?? 'local'}`}
+                    directory={commentStore?.scope === 'cloud' ? commentStore : undefined}
+                    onAssignTask={(task, assignee, actor) =>
+                      editTaskInPage(task, body => applyTaskAssignment(body, task, assignee, actor))}
                     workspaceSlug={activeWorkspace.slug}
                     journal={activeFeatures.journal}
                     onOpenPage={(path, line) => {
@@ -2330,10 +2375,6 @@ export function MainLayout() {
                   </ObsidianReaderContext.Provider>
                 )
 
-              /* Discover */
-              ) : location.pathname === '/discover' ? (
-                <DiscoverView />
-
               /* Journals: the stream of days */
               ) : showJournals && activeWorkspace ? (
                 <div className="scroll-pane" style={{ position: 'absolute', inset: 0 }}>
@@ -2345,6 +2386,7 @@ export function MainLayout() {
                     jumpTo={journalJump}
                     read={readJournal}
                     write={writeJournal}
+                    registerFlush={registerJournalFlush}
                     createToday={async () => (await ensureTodayEntry(activeWorkspace)).path}
                     onOpenPage={(path) => { void selectPage(activeWorkspace, conceptIdFromPath(path), path); }}
                     onWikilink={(target) => { void openWikilink(target); }}
@@ -2367,6 +2409,7 @@ export function MainLayout() {
                           today
                           read={readJournal}
                           write={writeJournal}
+                          registerFlush={registerJournalFlush}
                           createToday={async () => (await ensureTodayEntry(activeWorkspace)).path}
                           onOpenPage={(path) => { void selectPage(activeWorkspace, conceptIdFromPath(path), path); }}
                           onWikilink={(target) => { void openWikilink(target); }}
@@ -2446,12 +2489,14 @@ export function MainLayout() {
         creating={creating}
         name={newName}
         slug={newSlug}
+        icon={newIcon}
         localPath={newLocalPath}
         mode={createSpaceMode}
         onModeChange={setCreateSpaceMode}
         onOpenChange={setShowCreate}
         onNameChange={handleNameChange}
         onSlugChange={setNewSlug}
+        onIconChange={setNewIcon}
         onChooseFolder={() => { void handleChooseLocalFolder(); }}
         onSubmit={handleCreateWorkspace}
         onImportObsidian={desktop ? () => { setShowCreate(false); setObsidianImportOpen(true); } : undefined}
@@ -2501,8 +2546,25 @@ export function MainLayout() {
           <DialogHeader><DialogTitle>{t('Rename Space')}</DialogTitle></DialogHeader>
           <form onSubmit={handleRename} className="space-y-4 mt-2">
             <div>
-              <label className="mb-1.5 block text-sm text-text-secondary">{t('Name')}</label>
-              <Input value={renameValue} onChange={(e) => setRenameValue(e.target.value)} autoFocus />
+              <label className="mb-1.5 block text-sm text-text-secondary">
+                {desktop && showRename?.localPath ? t('Icon & name') : t('Name')}
+              </label>
+              <div className="flex items-center gap-2">
+                {desktop && showRename?.localPath && (
+                  <SpaceIconPicker
+                    value={renameIcon}
+                    spaceName={renameValue || showRename.name}
+                    spaceColorKey={showRename.id || showRename.slug}
+                    onChange={setRenameIcon}
+                  />
+                )}
+                <Input value={renameValue} onChange={(e) => setRenameValue(e.target.value)} autoFocus />
+              </div>
+              {desktop && showRename?.localPath && (
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  {t('Click the avatar to pick an emoji, or clear it to use the first letter.')}
+                </p>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" type="button" onClick={() => setShowRename(null)}>{t('Cancel')}</Button>
@@ -2529,38 +2591,31 @@ export function MainLayout() {
         </DialogContent>
       </Dialog>
 
-      {/* Invite member */}
-      <InviteDialog
-        open={!!showInviteDialog}
-        workspaceName={showInviteDialog?.name || ''}
-        workspaceSlug={showInviteDialog?.slug || ''}
-        onOpenChange={(open) => { if (!open) setShowInviteDialog(null); }}
-        onInvited={handleInviteSuccess}
-        onError={handleInviteError}
-      />
-
-      {/* Transfer ownership */}
-      <TransferDialog
-        open={!!showTransferDialog}
-        workspaceName={showTransferDialog?.name || ''}
-        workspaceSlug={showTransferDialog?.slug || ''}
-        currentUserId={auth?.id || ''}
-        onOpenChange={(open) => { if (!open) setShowTransferDialog(null); }}
-        onSuccess={handleInviteSuccess}
-        onError={handleInviteError}
-      />
-
-      {/* Delete workspace confirmation */}
-      <Dialog open={!!showDeleteConfirm} onOpenChange={(open) => !open && setShowDeleteConfirm(null)}>
+      {/* Delete / remove workspace confirmation */}
+      <Dialog open={!!showDeleteConfirm} onOpenChange={(open) => !open && !removingSpace && setShowDeleteConfirm(null)}>
         <DialogContent className="sm:max-w-md">
-          <DialogHeader><DialogTitle>Delete Workspace</DialogTitle></DialogHeader>
+          <DialogHeader>
+            <DialogTitle>
+              {desktop && showDeleteConfirm?.localPath ? t('Remove Space') : t('Delete Workspace')}
+            </DialogTitle>
+          </DialogHeader>
           <div className="space-y-4 mt-2">
             <p className="text-sm text-text-secondary">
-              Are you sure you want to delete <strong>{showDeleteConfirm?.name}</strong>? This action cannot be undone.
+              {desktop && showDeleteConfirm?.localPath ? (
+                t('Remove “{name}” from CoWiki? Your files on disk will not be deleted, and you can add this folder again later.', {
+                  name: showDeleteConfirm.name,
+                })
+              ) : (
+                <>
+                  Are you sure you want to delete <strong>{showDeleteConfirm?.name}</strong>? This action cannot be undone.
+                </>
+              )}
             </p>
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setShowDeleteConfirm(null)}>Cancel</Button>
-              <Button variant="destructive" onClick={handleDeleteWorkspace}>Delete Workspace</Button>
+              <Button variant="outline" disabled={removingSpace} onClick={() => setShowDeleteConfirm(null)}>{t('Cancel')}</Button>
+              <Button variant="destructive" disabled={removingSpace} onClick={handleDeleteWorkspace}>
+                {desktop && showDeleteConfirm?.localPath ? t('Remove Space') : t('Delete Workspace')}
+              </Button>
             </div>
           </div>
         </DialogContent>
@@ -2658,12 +2713,14 @@ function CreateSpaceDialog({
   creating,
   name,
   slug,
+  icon,
   localPath,
   mode,
   onModeChange,
   onOpenChange,
   onNameChange,
   onSlugChange,
+  onIconChange,
   onChooseFolder,
   onSubmit,
   onImportObsidian,
@@ -2673,12 +2730,14 @@ function CreateSpaceDialog({
   creating: boolean;
   name: string;
   slug: string;
+  icon: string | null;
   localPath: string;
   mode: CreateSpaceMode;
   onModeChange: (mode: CreateSpaceMode) => void;
   onOpenChange: (open: boolean) => void;
   onNameChange: (name: string) => void;
   onSlugChange: (slug: string) => void;
+  onIconChange: (icon: string | null) => void;
   onChooseFolder: () => void;
   onSubmit: (event: React.FormEvent) => void;
   onImportObsidian?: () => void;
@@ -2710,8 +2769,20 @@ function CreateSpaceDialog({
               </button>
             )}
             <div>
-              <label className="mb-1.5 block text-sm text-text-secondary">{t('Space name')}</label>
-              <Input value={name} onChange={(event) => onNameChange(event.target.value)} placeholder={t('e.g. Research Notes')} autoFocus />
+              <label className="mb-1.5 block text-sm text-text-secondary">
+                {desktop ? t('Space icon & name') : t('Space name')}
+              </label>
+              <div className="flex items-center gap-2">
+                {desktop && (
+                  <SpaceIconPicker
+                    value={icon}
+                    spaceName={name}
+                    spaceColorKey={slug || name}
+                    onChange={onIconChange}
+                  />
+                )}
+                <Input value={name} onChange={(event) => onNameChange(event.target.value)} placeholder={t('e.g. Research Notes')} autoFocus />
+              </div>
             </div>
             {desktop ? (
               <div>
@@ -2852,75 +2923,4 @@ function isMissingLocalPageError(error: unknown): boolean {
     || text === 'The system cannot find the path specified. (os error 3)'
     || text === '系统找不到指定的文件。(os error 2)'
     || text === '系统找不到指定的路径。(os error 3)';
-}
-
-// ── Discover View ──
-function DiscoverView() {
-  const { t } = useI18n();
-  const [spaces, setSpaces] = useState<Workspace[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [joining, setJoining] = useState<string | null>(null);
-
-  useEffect(() => {
-    listPublicWorkspaces().then(setSpaces).finally(() => setLoading(false));
-  }, []);
-
-  const handleJoin = async (slug: string) => {
-    setJoining(slug);
-    try {
-      await joinWorkspace(slug);
-      setSpaces((prev) => prev.filter((w) => w.slug !== slug));
-    } finally {
-      setJoining(null);
-    }
-  };
-
-  return (
-    <>
-      <h1 className="view-title mb-1">{t('Discover')}</h1>
-      <p style={{ color: C.muted, fontSize: 13, marginBottom: 32 }}>{t('Public knowledge spaces you can browse and join.')}</p>
-      {loading ? (
-        <div style={{ padding: '32px 0', textAlign: 'center', color: C.muted, fontSize: 13 }}>{t('Loading…')}</div>
-      ) : spaces.length === 0 ? (
-        <div style={{ padding: '48px 0', textAlign: 'center' }}>
-          <Compass size={24} style={{ margin: '0 auto 12px', display: 'block', color: C.faint }} />
-          <p style={{ color: C.muted, fontSize: 13 }}>{t('No public spaces yet.')}</p>
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {spaces.map((ws) => (
-            <div key={ws.id} style={{
-              borderRadius: 8, border: `1px solid ${C.line}`, background: C.panel,
-              padding: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div style={{
-                  width: 40, height: 40, borderRadius: 8, background: C.rail,
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  fontSize: 16, fontWeight: 500, color: C.ink2,
-                }}>
-                  {ws.name[0]?.toUpperCase()}
-                </div>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 500, color: C.ink }}>{ws.name}</div>
-                  <div style={{ fontSize: 12, color: C.muted }}>/{ws.slug}</div>
-                </div>
-              </div>
-              <button
-                onClick={() => handleJoin(ws.slug)}
-                disabled={joining === ws.slug}
-                style={{
-                  fontSize: 12, color: C.onAccent, background: C.ink,
-                  padding: '6px 14px', borderRadius: 6, border: 'none', cursor: 'pointer',
-                  opacity: joining === ws.slug ? 0.4 : 1,
-                }}
-              >
-                {joining === ws.slug ? t('Joining...') : t('Join')}
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-    </>
-  );
 }

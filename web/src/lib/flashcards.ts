@@ -104,10 +104,19 @@ export function emptyReviewStore(): ReviewStore {
 
 const INITIAL_INTERVAL = 4;
 const LEARNING_FRACTION = 0.5;
-const CARD_TAG = /(^|\s)#card(?=$|[\s.,;:!?)])|#?\[\[card\]\]/i;
+const CJK_PUNCT = '，。？！：；、（）【】《》“”‘’';
+const CARD_TAG = new RegExp(
+  `(^|[\\s${CJK_PUNCT}])#(?:card|flashcards?)(?:\\/([^\\s#.,;:!?()[\\]{}"'\`${CJK_PUNCT}]+))?(?=$|[\\s.,;:!?)${CJK_PUNCT}])|#?\\[\\[card\\]\\]`,
+  'i',
+);
+const CARD_TAG_GLOBAL = new RegExp(CARD_TAG.source, 'gi');
+const LIST_ITEM = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/;
 const BULLET = /^(\s*)[-*+]\s+(.*)$/;
 const PROPERTY = /^\s*([A-Za-z][\w-]*)::\s?(.*)$/;
 const CLOZE = /\{\{cloze:?\s+([\s\S]*?)\}\}/g;
+const HAS_CLOZE = /\{\{cloze:?\s+[^\n}]+\}\}/;
+const INLINE_QA = /^(.*?)\s+(::|:::)\s+(.*)$/;
+const STANDALONE_TAG_LINE = /^\s*(?:#(?:card|flashcards?)(?:\/[^\s#]+)?(?:\s+#[^\s#]+)*)\s*$/i;
 
 function hash(text: string): string {
   let value = 0x811c9dc5;
@@ -166,19 +175,43 @@ function scheduleFrom(properties: Map<string, string>): CardSchedule {
   };
 }
 
-function stripCardTag(value: string): string {
-  return value.replace(/#?\[\[card\]\]/gi, '').replace(/(^|\s)#card(?=$|[\s.,;:!?)])/gi, '$1').replace(/\s+$/, '').trim();
+function stripCardTag(value: string): { text: string; cardDecks: string[] } {
+  const cardDecks: string[] = [];
+  const cleaned = value
+    .replace(CARD_TAG_GLOBAL, (_match, lead: string | undefined, subdeck: string | undefined) => {
+      if (subdeck) cardDecks.push(subdeck.trim());
+      return lead ?? '';
+    })
+    .replace(/[ \t]+([，。？！：；、）])/g, '$1')
+    .replace(/\s+$/gm, '')
+    .trim();
+  return { text: cleaned, cardDecks };
 }
 
-/** A `#tag` or `#[[multi word tag]]` that starts a word. */
-const TAG = /(^|\s)#(?:\[\[([^\]]+)\]\]|([^\s#.,;:!?()[\]{}"'`]+))/gu;
+/** A `#tag` or `#[[multi word tag]]` that starts after whitespace or CJK punctuation. */
+const TAG = new RegExp(`(^|[\\s${CJK_PUNCT}])#(?:\\[\\[([^\\]]+)\\]\\]|([^\\s#.,;:!?()[\\]{}"'\`${CJK_PUNCT}]+))`, 'gu');
 
-/** The question without its tags, and the tags (besides `card`). */
+function isReservedCardTag(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower === 'card' || lower === 'flashcard' || lower === 'flashcards';
+}
+
+function deckFromTagName(name: string): string | null {
+  const lower = name.toLowerCase();
+  if (lower.startsWith('card/')) return name.slice(5).trim() || null;
+  if (lower.startsWith('flashcards/')) return name.slice(11).trim() || null;
+  if (lower.startsWith('flashcard/')) return name.slice(10).trim() || null;
+  if (isReservedCardTag(name)) return null;
+  return name.trim() || null;
+}
+
+/** The question without its tags, and the tags (besides `card` / `flashcards`). */
 function splitTags(value: string): { text: string; tags: string[] } {
   const tags: string[] = [];
   const text = value.replace(TAG, (_match, lead: string, bracketed?: string, plain?: string) => {
     const name = (bracketed ?? plain ?? '').trim();
-    if (name && name.toLowerCase() !== 'card') tags.push(name);
+    const deck = name ? deckFromTagName(name) : null;
+    if (deck) tags.push(deck);
     return lead;
   });
   return { text: text.replace(/[ \t]+$/gm, '').trim(), tags };
@@ -194,7 +227,7 @@ function tagList(value: string): string[] {
 }
 
 /** A page's tags: frontmatter `tags` (list or inline), or Logseq's `tags::` page property. */
-function pageTags(lines: string[]): string[] {
+function rawPageTags(lines: string[]): string[] {
   const end = frontmatterEnd(lines);
   const tags: string[] = [];
   for (let index = 1; index < end - 1; index += 1) {
@@ -214,39 +247,162 @@ function pageTags(lines: string[]): string[] {
   return [...new Set(tags.filter(Boolean))];
 }
 
+function pageTags(lines: string[]): string[] {
+  const decks: string[] = [];
+  for (const tag of rawPageTags(lines)) {
+    const deck = deckFromTagName(tag);
+    if (deck) decks.push(deck);
+  }
+  return [...new Set(decks)];
+}
+
+function isFlashcardsPageTag(tag: string): boolean {
+  return /^flashcards?(?:\/.*)?$/i.test(tag);
+}
+
 export const UNSORTED_DECK = 'Unsorted';
 
 interface Block {
-  /** Index of the bullet line. */
+  /** Index of the question line. */
   line: number;
   properties: Map<string, string>;
-  /** The question's tags besides `#card`. */
+  /** The question's tags besides `#card` / `#flashcards`. */
   tags: string[];
   front: string;
   back: string;
 }
 
-/** Card blocks in a page. */
+/** Card blocks in a page (Logseq `#card` / `{{cloze}}` list items and Obsidian `#flashcards` `::` / `?` cards). */
 function cardBlocks(content: string): Block[] {
   const lines = content.split(/\r?\n/);
   const start = frontmatterEnd(lines);
   const inCode = codeLines(lines);
+  const headerTags = rawPageTags(lines);
+  let obsidianDeckTags: string[] | null = headerTags.some(isFlashcardsPageTag)
+    ? headerTags.map(deckFromTagName).filter((value): value is string => value !== null)
+    : null;
   const blocks: Block[] = [];
+
   for (let index = start; index < lines.length; index += 1) {
     if (inCode[index]) continue;
-    const bullet = BULLET.exec(lines[index]);
-    if (!bullet || !CARD_TAG.test(bullet[2])) continue;
-    const width = indentWidth(lines[index]);
+    const rawLine = lines[index];
+
+    // Standalone `#flashcards` or `#flashcards/Deck` tag line enables Obsidian SR cards below it.
+    if (STANDALONE_TAG_LINE.test(rawLine) && /#flashcards?(?:\/|$|\s)/i.test(rawLine)) {
+      const { cardDecks } = stripCardTag(rawLine);
+      const extra = splitTags(rawLine).tags;
+      obsidianDeckTags = [...new Set([...cardDecks, ...extra])];
+      continue;
+    }
+
+    const item = LIST_ITEM.exec(rawLine);
+    const hasCardTag = CARD_TAG.test(rawLine);
+    const hasCloze = HAS_CLOZE.test(rawLine);
+
+    // Inline `Question :: Answer` / `Question ::: Answer` (Obsidian Spaced Repetition).
+    // Active on `#flashcards` pages, or on any line explicitly tagged `#card` / `#flashcard`.
+    const candidateForInline = item ? item[2] : rawLine.trim();
+    const inlineMatch = (obsidianDeckTags !== null || hasCardTag)
+      && !PROPERTY.test(rawLine)
+      ? INLINE_QA.exec(candidateForInline)
+      : null;
+    if (inlineMatch && inlineMatch[1].trim() && inlineMatch[3].trim()) {
+      const [, rawFront, sep, rawBack] = inlineMatch;
+      const strippedFront = stripCardTag(rawFront);
+      const strippedBack = stripCardTag(rawBack);
+      const frontParts = splitTags(strippedFront.text);
+      const backParts = splitTags(strippedBack.text);
+      const combinedTags = [...new Set([
+        ...strippedFront.cardDecks,
+        ...strippedBack.cardDecks,
+        ...frontParts.tags,
+        ...backParts.tags,
+        ...(obsidianDeckTags ?? []),
+      ])];
+      if (frontParts.text && backParts.text) {
+        blocks.push({
+          line: index,
+          properties: new Map(),
+          tags: combinedTags,
+          front: frontParts.text,
+          back: backParts.text,
+        });
+        if (sep === ':::') {
+          blocks.push({
+            line: index,
+            properties: new Map(),
+            tags: combinedTags,
+            front: backParts.text,
+            back: frontParts.text,
+          });
+        }
+        continue;
+      }
+    }
+
+    // Multi-line Obsidian `?` / `??` separator card on `#flashcards` pages.
+    if (obsidianDeckTags !== null && rawLine.trim() !== '' && !/^#{1,6}\s/.test(rawLine) && !item) {
+      let sepIndex = index + 1;
+      while (
+        sepIndex < lines.length
+        && !inCode[sepIndex]
+        && lines[sepIndex].trim() !== ''
+        && !/^\?\??$/.test(lines[sepIndex].trim())
+        && !/^#{1,6}\s/.test(lines[sepIndex])
+      ) {
+        sepIndex += 1;
+      }
+      if (sepIndex < lines.length && !inCode[sepIndex] && /^\?\??$/.test(lines[sepIndex].trim())) {
+        const sep = lines[sepIndex].trim();
+        const answerLines: string[] = [];
+        let end = sepIndex + 1;
+        while (end < lines.length && !inCode[end] && lines[end].trim() !== '' && !/^#{1,6}\s/.test(lines[end])) {
+          answerLines.push(lines[end]);
+          end += 1;
+        }
+        if (answerLines.length > 0) {
+          const strippedFront = stripCardTag(lines.slice(index, sepIndex).join('\n'));
+          const frontParts = splitTags(strippedFront.text);
+          const backText = answerLines.join('\n').trim();
+          const combinedTags = [...new Set([...strippedFront.cardDecks, ...frontParts.tags, ...obsidianDeckTags])];
+          if (frontParts.text && backText) {
+            blocks.push({
+              line: index,
+              properties: new Map(),
+              tags: combinedTags,
+              front: frontParts.text,
+              back: backText,
+            });
+            if (sep === '??') {
+              blocks.push({
+                line: index,
+                properties: new Map(),
+                tags: combinedTags,
+                front: backText,
+                back: frontParts.text,
+              });
+            }
+            index = end - 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Logseq / list-item cards: bullet or numbered item with `#card`, `[[card]]`, `#flashcard`, or `{{cloze ...}}`.
+    if (!item || (!CARD_TAG.test(item[2]) && !hasCloze)) continue;
+    const width = indentWidth(rawLine);
     const properties = new Map<string, string>();
-    const front = [bullet[2]];
+    const front = [item[2]];
+    const continuation: string[] = [];
     let next = index + 1;
-    // The question's own lines: properties and continuation text, up to the first child bullet.
-    while (next < lines.length && lines[next].trim() !== '' && indentWidth(lines[next]) > width && !BULLET.test(lines[next])) {
+    // Collect block properties and indented non-list lines before any child list item.
+    while (next < lines.length && lines[next].trim() !== '' && indentWidth(lines[next]) > width && !LIST_ITEM.test(lines[next])) {
       const property = PROPERTY.exec(lines[next]);
       if (property) {
         properties.set(property[1].toLowerCase(), property[2]);
       } else {
-        front.push(lines[next].trim());
+        continuation.push(lines[next]);
       }
       next += 1;
     }
@@ -256,12 +412,20 @@ function cardBlocks(content: string): Block[] {
       next += 1;
     }
     while (children.length > 0 && children.at(-1)!.trim() === '') children.pop();
+    if (children.length > 0) {
+      // Multi-line question followed by child list items as the answer.
+      for (const line of continuation) front.push(line.trim());
+    } else if (continuation.length > 0) {
+      // Indented plain text directly under the `#card` line is the answer.
+      children.push(...continuation);
+    }
     const base = Math.min(...children.filter((line) => line.trim()).map((line) => /^\s*/.exec(line)![0].length));
-    const question = splitTags(stripCardTag(front.join('\n')));
+    const stripped = stripCardTag(front.join('\n'));
+    const question = splitTags(stripped.text);
     blocks.push({
       line: index,
       properties,
-      tags: question.tags,
+      tags: [...new Set([...stripped.cardDecks, ...question.tags])],
       front: question.text,
       back: children.map((line) => line.slice(Number.isFinite(base) ? base : 0)).join('\n').trim(),
     });

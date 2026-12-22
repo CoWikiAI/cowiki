@@ -350,7 +350,7 @@ impl LocalEngine {
 fn space_id(connection: &rusqlite::Connection, space_slug: &str) -> Result<String, String> {
     connection
         .query_row(
-            "SELECT id FROM spaces WHERE slug = ?1",
+            "SELECT id FROM spaces WHERE slug = ?1 AND removed_at IS NULL",
             [space_slug],
             |row| row.get(0),
         )

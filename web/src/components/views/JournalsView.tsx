@@ -38,6 +38,8 @@ interface JournalsViewProps {
   read: (path: string) => Promise<string>;
   /** Saves only when the file still has `expected`, so another edit is never overwritten. */
   write: (path: string, body: string, expected: string) => Promise<void>;
+  /** The Space cannot be removed until all open day editors have saved. */
+  registerFlush?: (flush: () => Promise<boolean>) => () => void;
   /** Creates today's entry from the Space's journal template; returns its path. */
   createToday: () => Promise<string>;
   onOpenPage: (path: string) => void;
@@ -184,7 +186,7 @@ interface EditSession {
 
 /** One day of the journal, read and written in place (Journals, and Home's today). */
 export function JournalDay({
-  entry, today, read, write, createToday, onOpenPage, onWikilink, loadAsset, getPageSlugs, onSettled, onFinishEdit,
+  entry, today, read, write, registerFlush, createToday, onOpenPage, onWikilink, loadAsset, getPageSlugs, onSettled, onFinishEdit,
 }: JournalDayProps) {
   const { t, locale, intl } = useI18n();
   // undefined while loading; null when today's file does not exist yet.
@@ -245,6 +247,9 @@ export function JournalDay({
 
   // Leaving the journal never drops typing.
   useEffect(() => () => { void flush(); }, [flush]);
+  useEffect(() => {
+    if (session) return registerFlush?.(flush);
+  }, [session, registerFlush, flush]);
 
   const startEdit = async (click: RenderedClick | null) => {
     if (session) return;

@@ -2,7 +2,14 @@
 
 ## Status
 
-Accepted.
+Accepted — updated for local-first desktop Spaces.
+
+> **Local-first update:** The core invariant below remains authoritative:
+> Markdown and Git are the source of truth, and every search/backlink/vector
+> index is derived and rebuildable. In desktop local Spaces, the derived store
+> is an embedded local SQLite database (`crates/cowiki-knowledge`) rather than
+> PostgreSQL + pgvector, and background Agent Changes query an isolated
+> in-memory index over their own worktree.
 
 ## Context
 

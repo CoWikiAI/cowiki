@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as tasks from '../src/lib/tasks.ts';
 
 import {
   applyTaskStatus,
@@ -14,6 +15,114 @@ import {
   toggledTaskLine,
   weekBoard,
 } from '../src/lib/tasks.ts';
+
+test('only explicit assignment fields count, not mentions, code or labels', () => {
+  const task = parseTaskLine('- [ ] Ask @lee [assignee:: @Alice-2] [assigned-by:: @Pat] [due:: 2026-11-24]');
+  assert.equal(task?.assignee, 'alice-2');
+  assert.equal(task?.assignedBy, 'pat');
+  assert.equal(task?.text, 'Ask @lee');
+  assert.equal(task?.due, '2026-11-24');
+  for (const text of [
+    'Ping @bob',
+    'Try `[assignee:: @bob]`',
+    'Try `` `[assignee:: @bob]` ``',
+    'See [assignee:: @bob](a.md)',
+    'Read [example [assignee:: @demo] here](guide.md)',
+    'Read [example [assignee:: @demo] here][guide-ref]',
+    'See [[Page [assignee:: @demo]]]',
+    'Bad [assignee:: @bad name]',
+  ]) {
+    const plain = parseTaskLine('- [ ] ' + text);
+    assert.equal(plain?.assignee, null);
+    assert.equal(plain?.assignedBy, null);
+    assert.equal(plain?.text, text);
+  }
+});
+
+test('assigning and clearing preserves Markdown link labels, reference links, wikilinks and code spans', () => {
+  const cases = [
+    '- [ ] Read [example [assignee:: @demo] here](guide.md)',
+    '- [ ] Read [example [assignee:: @demo] here][guide]',
+    '- [ ] Check [[Spec [assignee:: @demo]]]',
+    '- [ ] Keep `[assignee:: @demo]` literal',
+  ];
+  for (const line of cases) {
+    const [initial] = extractTasks('Plan.md', line);
+    assert.equal(initial.assignee, null);
+    assert.equal(initial.assignedBy, null);
+    assert.equal(tasks.applyTaskAssignment(line, initial, null, null), line);
+
+    const assigned = tasks.applyTaskAssignment(line, initial, 'alice', 'bob');
+    const [afterAssign] = extractTasks('Plan.md', assigned);
+    assert.equal(afterAssign.assignee, 'alice');
+    assert.equal(afterAssign.assignedBy, 'bob');
+    assert.equal(afterAssign.text, initial.text);
+    assert.ok(assigned.startsWith(`${line} [assignee:: @alice] [assigned-by:: @bob]`));
+
+    const cleared = tasks.applyTaskAssignment(assigned, afterAssign, null, null);
+    const [afterClear] = extractTasks('Plan.md', cleared);
+    assert.equal(afterClear.assignee, null);
+    assert.equal(afterClear.assignedBy, null);
+    assert.equal(afterClear.text, initial.text);
+    assert.ok(cleared.startsWith(`${line} <!-- cowiki-task:`));
+  }
+});
+
+test('issue links keep meaningful labels; literal examples and non-issue links stay text', () => {
+  const link = '[the PDF crash](https://github.com/org/repo/issues/42)';
+  assert.equal(parseTaskLine('- [ ] Fix ' + link)?.text, 'Fix the PDF crash');
+  assert.equal(parseTaskLine('- [ ] Example `' + link + '`')?.issueUrl, null);
+  assert.equal(parseTaskLine('- [ ] Example [ref](https://github.com/org/repo/pull/42)')?.issueUrl, null);
+});
+
+test('duplicated task IDs never alias two drag targets', () => {
+  const line = newTaskLine('Agenda', null, 'bob', 'alice');
+  const items = extractTasks('Plan.md', line + '\n' + line);
+  assert.notEqual(tasks.taskKey(items[0]), tasks.taskKey(items[1]));
+});
+
+test('assign, delegate, finish and clear preserve one ID, Logseq, CRLF and the linked issue', () => {
+  const item = (md: string) => extractTasks('Plan.md', md)[0];
+  const source = '# Plan\r\n  - TODO [#A] Report [#14](https://github.com/org/team/issues/14)\r\n    DEADLINE: <2026-11-24 Tue>\r\n';
+  const assigned = tasks.applyTaskAssignment(source, item(source), '@BOB', 'alice');
+  const first = item(assigned);
+  assert.equal(first.assignee, 'bob');
+  assert.equal(first.assignedBy, 'alice');
+  assert.match(first.taskId!, /^[\da-f-]{36}$/);
+  assert.equal(first.text, 'Report');
+  assert.equal(first.issueUrl, 'https://github.com/org/team/issues/14');
+  assert.equal(first.due, '2026-11-24');
+  const moved = '\r\n' + assigned;
+  const delegated = tasks.applyTaskAssignment(moved, first, 'pat', 'bob');
+  assert.equal(item(delegated).assignee, 'pat');
+  assert.equal(item(delegated).assignedBy, 'bob');
+  assert.equal(item(delegated).taskId, first.taskId);
+  assert.equal(tasks.taskKey(item(delegated)), tasks.taskKey(item(moved)));
+  const done = applyTaskStatus(delegated, item(delegated), 'done', '2026-11-24');
+  assert.equal(item(done).assignee, 'pat');
+  assert.equal(item(done).assignedBy, 'bob');
+  const cleared = tasks.applyTaskAssignment(done, item(done), null, 'pat');
+  assert.equal(item(cleared).taskId, first.taskId);
+  assert.equal(item(cleared).assignee, null);
+  assert.equal(item(cleared).assignedBy, null);
+  assert.ok(cleared.startsWith('\r\n# Plan\r\n  - DONE [#A] Report [#14](https://github.com/org/team/issues/14) '));
+  assert.ok(cleared.endsWith('\r\n    DEADLINE: <2026-11-24 Tue>\r\n'));
+  assert.throws(() => tasks.applyTaskAssignment(done, first, 'kim', 'alice'), /changed/);
+  assert.throws(() => tasks.applyTaskAssignment(source, item(source), 'invalid\n- [ ] line', 'sam'));
+});
+
+test('new assignments and the four filters work without a date or network', () => {
+  const line = newTaskLine('Follow up', null, 'Alice', 'BOB');
+  assert.match(line, /^- \[ \] Follow up \[assignee:: @alice\] \[assigned-by:: @bob\]/);
+  const all = extractTasks('note.md', line + '\n- [ ] Reply [assignee:: @bob]\n- [ ] Public');
+  assert.deepEqual(tasks.filterTasks(all, 'mine', 'ALICE').map(t => t.text), ['Follow up']);
+  assert.deepEqual(tasks.filterTasks(all, 'sent', 'bob').map(t => t.text), ['Follow up']);
+  assert.deepEqual(tasks.filterTasks(all, 'mine', 'bob').map(t => t.text), ['Reply']);
+  assert.deepEqual(tasks.filterTasks(all, 'unassigned', null).map(t => t.text), ['Public']);
+  assert.deepEqual(tasks.filterTasks(all, 'sent', null), []);
+  assert.equal(tasks.filterTasks(all, 'team', null).length, 3);
+  assert.equal(parseTaskLine('- [ ] Review [#5](https://github.com.evil/a/b/issues/5)')?.issueUrl, null);
+});
 
 test('parses checkbox tasks with Obsidian Tasks metadata', () => {
   const task = parseTaskLine('- [ ] Write proposal ⏫ 📅 2026-10-30 ⏳ 2026-10-29 #course #dsaa');
@@ -127,11 +236,25 @@ test('groups open tasks by day and keeps journal tasks on their day', () => {
     ...extractTasks('projects/a.md', '- [ ] due tomorrow 📅 2026-11-01\n- [ ] someday idea\n- [ ] late 📅 2026-10-01'),
   ];
   const groups = groupTasks(tasks, '2026-10-31');
-  assert.deepEqual(groups.overdue.map((task) => task.text), ['late', 'leftover from yesterday']);
+  assert.deepEqual(groups.overdue.map((task) => task.text), ['leftover from yesterday', 'late']);
   assert.deepEqual(groups.today.map((task) => task.text), ['today plan']);
   assert.deepEqual(groups.upcoming.map((task) => task.text), ['due tomorrow']);
   assert.deepEqual(groups.someday.map((task) => task.text), ['someday idea']);
   assert.deepEqual(groups.done.map((task) => task.text), ['done today']);
+});
+
+test('recent overdue tasks come first without reversing priorities, line order or upcoming dates', () => {
+  const tasks = extractTasks('Plan.md', [
+    '- [ ] Old 📅 2023-01-12',
+    '- [ ] First 📅 2026-10-30',
+    '- [ ] Second 📅 2026-10-30',
+    '- [ ] Urgent ⏫ 📅 2026-10-30',
+    '- [ ] Later 📅 2026-12-01',
+    '- [ ] Tomorrow 📅 2026-11-01',
+  ].join('\n'));
+  const groups = groupTasks(tasks, '2026-10-31');
+  assert.deepEqual(groups.overdue.map((task) => task.text), ['Urgent', 'First', 'Second', 'Old']);
+  assert.deepEqual(groups.upcoming.map((task) => task.text), ['Tomorrow', 'Later']);
 });
 
 test('cancelled tasks reopen instead of being marked done', () => {
@@ -163,21 +286,25 @@ test('the week board collects open, in-progress and finished tasks', () => {
     '- [ ] Next week 📅 2026-11-03',
     '- [ ] No date',
     '- [/] Doing no date',
+    '- [/] Doing overdue 📅 2026-10-20',
+    '- [/] Doing this week 📅 2026-10-28',
     '- [/] Doing later 📅 2026-11-20',
     '- [x] Done this week ✅ 2026-10-27',
+    '- [x] Done later ✅ 2026-10-29',
     '- [x] Done before ✅ 2026-10-19',
     '- [-] Cancelled 📅 2026-10-28',
   ].join('\n'));
   const board = weekBoard(tasks, '2026-10-26', '2026-11-01');
-  assert.deepEqual(board.todo.map((task) => task.text), ['Overdue', 'This week']);
-  assert.deepEqual(board.doing.map((task) => task.text), ['Doing no date']);
-  assert.deepEqual(board.done.map((task) => task.text), ['Done this week']);
+  assert.deepEqual(board.todo.map((task) => task.text), ['This week', 'Overdue']);
+  assert.deepEqual(board.doing.map((task) => task.text), ['Doing this week', 'Doing overdue', 'Doing no date']);
+  assert.deepEqual(board.done.map((task) => task.text), ['Done later', 'Done this week']);
 });
 
 test('any list tab reads as a board: open tasks by status, Done is what finished today', () => {
   const today = '2026-11-24';
   const tasks = extractTasks('Plan.md', [
     '- [ ] Overdue 📅 2026-11-20',
+    '- [ ] Due today 📅 2026-11-24',
     '- [/] Doing today 📅 2026-11-24',
     '- [ ] Later 📅 2026-12-01',
     '- [/] Doing later 📅 2026-12-02',
@@ -190,7 +317,7 @@ test('any list tab reads as a board: open tasks by status, Done is what finished
   const text = (items: { text: string }[]) => items.map((task) => task.text);
 
   const todayBoard = tabBoard(tasks, groups, 'today', today);
-  assert.deepEqual(text(todayBoard.todo), ['Overdue']);
+  assert.deepEqual(text(todayBoard.todo), ['Due today', 'Overdue']);
   assert.deepEqual(text(todayBoard.doing), ['Doing today']);
   assert.deepEqual(text(todayBoard.done), ['Finished later task', 'Finished today']);
 

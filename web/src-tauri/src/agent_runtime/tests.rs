@@ -899,6 +899,48 @@ fn sessions_are_bound_to_their_space_and_change() {
 }
 
 #[test]
+fn removed_sessions_are_hidden_even_when_another_space_reuses_the_slug() {
+    let mut harness = Harness::new("unused");
+    let session = harness.create(AgentKind::Codex, AgentMode::Live, None);
+    let engine = harness.engine.clone();
+    let notes = engine.find_space("notes").unwrap();
+    engine.remove_space(&notes.slug).unwrap();
+    assert!(harness.runtime.snapshot(&session).is_err());
+    let restored = engine
+        .add_space("Notes", "fresh-slug", &notes.local_path)
+        .unwrap();
+    assert_eq!(
+        harness.runtime.list_sessions(&restored.slug).unwrap()[0].session_id,
+        session
+    );
+    engine.remove_space(&restored.slug).unwrap();
+    let other = harness.root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let new = engine.add_space("Other", "notes", &other).unwrap();
+    assert_ne!(new.id, notes.id);
+    assert_eq!(new.slug, notes.slug);
+    assert!(harness.runtime.list_sessions(&new.slug).unwrap().is_empty());
+    harness.restart();
+    assert!(harness.runtime.list_sessions(&new.slug).unwrap().is_empty());
+    assert!(harness.runtime.snapshot(&session).is_err());
+    assert!(harness.runtime.send(&session, "do not run").is_err());
+    let restored = engine
+        .add_space("Notes", "fresh-slug", &notes.local_path)
+        .unwrap();
+    assert_eq!(restored.id, notes.id);
+    assert_ne!(restored.slug, new.slug);
+    harness.restart();
+    let snapshots = harness.runtime.list_sessions(&restored.slug).unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].session_id, session);
+    assert_eq!(
+        harness.runtime.snapshot(&session).unwrap().space_slug,
+        restored.slug
+    );
+    assert!(harness.runtime.list_sessions(&new.slug).unwrap().is_empty());
+}
+
+#[test]
 fn antigravity_acp_attaches_instructions_and_extracts_command_line_approvals() {
     let harness = Harness::new("antigravity");
     let id = harness.create(AgentKind::Antigravity, AgentMode::Live, None);
@@ -1278,6 +1320,44 @@ fn flag<'a>(argv: &'a [String], name: &str) -> Option<&'a str> {
         .position(|arg| arg == name)
         .and_then(|index| argv.get(index + 1))
         .map(String::as_str)
+}
+
+#[test]
+fn sidebar_mcp_follows_the_background_session() {
+    let mut harness = Harness::new("normal");
+    let metadata = harness.engine.metadata_dir();
+    harness.runtime = AgentRuntime::new(
+        harness.engine.clone(),
+        harness.gate.clone(),
+        SessionStore::new(metadata),
+        Arc::new(Collector(Mutex::new(Vec::new()))),
+        harness.launcher.clone(),
+        Some(super::provider::McpLaunch {
+            command: "cowiki".into(),
+            args: vec![
+                "--mcp".into(),
+                "--metadata-dir".into(),
+                metadata.to_string_lossy().into_owned(),
+            ],
+        }),
+    );
+    let change = harness
+        .engine
+        .create_agent_change(&harness.space, "Research")
+        .unwrap();
+    let id = harness.create(AgentKind::Claude, AgentMode::Background, Some(&change.id));
+    harness.runtime.send(&id, "inspect").unwrap();
+    harness.wait(&id, "the answer", |snapshot| {
+        snapshot.status == AgentStatus::Idle && assistant_text(snapshot).contains("(inspect)")
+    });
+    let argv = harness.claude_argv().remove(0);
+    let config: Value = serde_json::from_str(flag(&argv, "--mcp-config").unwrap()).unwrap();
+    let args: Vec<String> =
+        serde_json::from_value(config["mcpServers"]["cowiki"]["args"].clone()).unwrap();
+    let launch = crate::mcp::parse_launch_args(args).unwrap().unwrap();
+    assert_eq!(launch.metadata_dir, metadata);
+    assert_eq!(launch.space_slug, harness.space);
+    assert_eq!(launch.change_id.as_deref(), Some(change.id.as_str()));
 }
 
 #[test]
