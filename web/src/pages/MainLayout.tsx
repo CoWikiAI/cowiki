@@ -59,7 +59,7 @@ import { TransferDialog } from '../components/TransferDialog';
 import { NotificationsPage } from '../components/notifications/NotificationsPage';
 import { CloudNotificationsPage } from '../cloud/CloudNotificationsPage';
 import { cloudSpaceRoute } from '../cloud/routes';
-import { notificationUnreadCount } from '../api';
+import { useCloudUnreadCount } from '../cloud/useCloudUnreadCount';
 import { CommentsProvider, CommentsPanel, CommentsHeaderToggle, commentMarkdownComponents } from '../components/PageCommentsLayer';
 import { C } from '@/lib/design';
 import { useI18n } from '@/lib/I18nContext';
@@ -222,12 +222,6 @@ export function MainLayout() {
   const [spaceSources, setSpaceSources] = useState<Record<string, SourceItem[]>>({});
   const [activeView, setActiveView] = useState<ActiveView>(null);
   const [activeWorkspace, setActiveWorkspace] = useState<Workspace | null>(null);
-  const [notifUnread, setNotifUnread] = useState(0);
-
-  // Cross-space unread badge for the rail; refreshed when opening the inbox.
-  useEffect(() => {
-    if (isRemoteAuth(auth)) notificationUnreadCount().then(setNotifUnread).catch(() => {});
-  }, [auth]);
   const articleRef = useRef<HTMLElement>(null);
   const pageEditorRef = useRef<PageEditorHandle>(null);
   const journalFlushes = useRef(new Set<() => Promise<boolean>>());
@@ -466,6 +460,7 @@ export function MainLayout() {
     () => cloudSession ? createCloudClient(cloudSession) : null,
     [cloudSession],
   );
+  const [notifUnread, setNotifUnread] = useCloudUnreadCount(cloudClient);
   const [commentCloudSpace, setCommentCloudSpace] = useState<{ slug: string; id: string | null } | null>(null);
 
   useEffect(() => {

@@ -201,3 +201,45 @@ test('reply submission is single-flight, preserves failed drafts and exposes men
     dom.window.close();
   }
 });
+
+test('useCloudUnreadCount refreshes on mount and window focus without polling when hidden', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost' });
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, Node: dom.window.Node, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import('react-dom/client');
+  const { useCloudUnreadCount } = await vite.ssrLoadModule('/src/cloud/useCloudUnreadCount.ts');
+  const container = document.getElementById('root')!;
+  const root = createRoot(container);
+  let calls = 0;
+  let nextCount = 1;
+  const fakeClient = {
+    notificationUnreadCount: async () => {
+      calls += 1;
+      return { count: nextCount };
+    },
+  };
+  function Probe() {
+    const [unread] = useCloudUnreadCount(fakeClient, 0);
+    return React.createElement('span', { id: 'badge' }, String(unread));
+  }
+  try {
+    await act(async () => root.render(React.createElement(Probe)));
+    assert.equal(calls, 1);
+    assert.equal(container.textContent, '1');
+
+    nextCount = 3;
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event('focus'));
+    });
+    assert.equal(calls, 2);
+    assert.equal(container.textContent, '3');
+
+    Object.defineProperty(dom.window.document, 'visibilityState', { value: 'hidden', configurable: true });
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event('focus'));
+    });
+    assert.equal(calls, 2, 'hidden windows skip background notification refreshes');
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});

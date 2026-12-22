@@ -23,6 +23,7 @@ import {
 import { spaceCreationPanelMode } from './cloud-shell-model';
 import { cloudSpaceRoute } from './routes';
 import type { CloudSession } from './session';
+import { useCloudUnreadCount } from './useCloudUnreadCount';
 import type { CloudVisibility } from './session';
 
 interface CloudHomeProps {
@@ -48,7 +49,7 @@ export function CloudHome({ client, session, onSignOut }: CloudHomeProps) {
   const [slug, setSlug] = useState('');
   const [slugEdited, setSlugEdited] = useState(false);
   const [visibility, setVisibility] = useState<CloudVisibility>('private');
-  const [unread, setUnread] = useState(0);
+  const [unread] = useCloudUnreadCount(client);
   const panel = panelFromSearch(location.search);
 
   useEffect(() => {
@@ -62,10 +63,6 @@ export function CloudHome({ client, session, onSignOut }: CloudHomeProps) {
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [client]);
-
-  useEffect(() => {
-    void client.notificationUnreadCount().then((value) => setUnread(value.count)).catch(() => undefined);
   }, [client]);
 
   useEffect(() => {
