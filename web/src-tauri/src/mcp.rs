@@ -646,6 +646,51 @@ mod tests {
     }
 
     #[test]
+    fn background_coverage_follows_worktree_text_and_never_borrows_draft_terms() {
+        let (temp, desktop, slug) = setup();
+        let change = desktop.create_agent_change(&slug, "Research").unwrap();
+        let live = McpSession::open(launch(&desktop, &slug, None)).unwrap();
+        let background = McpSession::open(launch(&desktop, &slug, Some(&change.id))).unwrap();
+        let path = change.worktree_path.join("sync.md");
+        std::fs::write(temp.path().join("space/sync.md"), "# Venue\n\nCoffee.").unwrap();
+        std::fs::write(&path, "# Venue\n\nTea.").unwrap();
+
+        let search = |session: &McpSession| {
+            read(
+                session,
+                "hybrid_search",
+                json!({
+                    "query": "Venue", "use_vector": false, "max_hops": 0,
+                    "evidence_terms": ["Venue", "Coffee"]
+                }),
+            )
+        };
+        let draft = search(&live);
+        let before = search(&background);
+        assert_eq!(draft["evidenceCoverage"]["status"], "same_passage");
+        assert_eq!(before["evidence"][0]["pagePath"], "sync.md");
+        assert_eq!(
+            before["evidenceCoverage"]["missingTerms"],
+            json!(["Coffee"])
+        );
+
+        // A description can match the query after a worktree edit, but it is
+        // not body evidence, even when the live file still contains both terms.
+        std::fs::write(
+            &path,
+            "---\ntype: Note\ntitle: Venue\ndescription: Venue Coffee\n---\n",
+        )
+        .unwrap();
+        let after = search(&background);
+        assert_eq!(after["evidenceCoverage"]["status"], "no_evidence");
+        assert_eq!(
+            after["evidenceCoverage"]["metadataOnlyEvidenceIndices"],
+            json!([0])
+        );
+        assert_eq!(search(&live)["evidence"], draft["evidence"]);
+    }
+
+    #[test]
     fn invalid_foreign_or_closed_change_never_falls_back_to_draft_or_cached_hits() {
         let (temp, desktop, slug) = setup();
         let change = desktop.create_agent_change(&slug, "Research").unwrap();
