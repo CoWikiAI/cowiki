@@ -110,11 +110,15 @@ function relativeDay(day: string, today: string, locale: 'en' | 'zh-CN', t: Retu
   return dayLabel(day, today, locale);
 }
 
-/** Tasks in the order given, grouped by the page they live in. */
+/** Group only adjacent tasks so a repeated page never pulls older tasks forward. */
 function byPage(items: TaskItem[]): Array<[string, TaskItem[]]> {
-  const groups = new Map<string, TaskItem[]>();
-  for (const item of items) groups.set(item.path, [...(groups.get(item.path) ?? []), item]);
-  return [...groups.entries()];
+  const groups: Array<[string, TaskItem[]]> = [];
+  for (const item of items) {
+    const last = groups.at(-1);
+    if (last && last[0] === item.path) last[1].push(item);
+    else groups.push([item.path, [item]]);
+  }
+  return groups;
 }
 
 export function TasksView({ workspaceSlug, identityKey, directory, journal, onOpenPage, onToggleTask, onSetTaskStatus, onAddTask, onAssignTask }: TasksViewProps) {
@@ -258,7 +262,7 @@ export function TasksView({ workspaceSlug, identityKey, directory, journal, onOp
     }
   };
 
-  const open = [...groups.overdue, ...groups.today, ...groups.upcoming, ...groups.someday];
+  const open = [...groups.today, ...groups.overdue, ...groups.upcoming, ...groups.someday];
   const columns: Columns | null = filter === 'open' ? {
     todo: open.filter(item => item.status === 'todo'),
     doing: open.filter(item => item.status === 'doing'),
@@ -269,8 +273,8 @@ export function TasksView({ workspaceSlug, identityKey, directory, journal, onOp
     ? [{ title: null, items: open }]
     : filter === 'today'
     ? [
-      { title: t('Overdue'), items: groups.overdue, tone: 'red' },
       { title: groups.overdue.length > 0 ? t('Today') : null, items: groups.today },
+      { title: t('Overdue'), items: groups.overdue, tone: 'red' },
     ]
     : filter === 'week'
       ? [
@@ -457,7 +461,7 @@ export function TasksView({ workspaceSlug, identityKey, directory, journal, onOp
               </h2>
             )}
             {byPage(section.items).map(([path, items]) => (
-              <div key={path} className="mb-3">
+              <div key={taskKey(items[0])} className="mb-3">
                 <button
                   type="button"
                   onClick={() => onOpenPage(path)}
