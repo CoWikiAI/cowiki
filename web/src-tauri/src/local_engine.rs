@@ -1231,13 +1231,24 @@ impl LocalEngine {
     fn ingest_one_file(&self, space: &Space, source_path: &str) -> Result<SourceItem, String> {
         let path = Path::new(source_path);
         let captured = crate::extract::CapturedSource::read(path)?;
-        let content_hash = sha256_bytes(captured.bytes());
-        let text = captured.extract_text()?;
         let original_name = path
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| format!("'{source_path}' has no usable file name"))?;
-        let title = path
+        self.ingest_captured_file(space, original_name, captured)
+    }
+
+    // Keep the original path out of the write step. Even if the caller's
+    // file has already changed, the Source must describe this capture.
+    fn ingest_captured_file(
+        &self,
+        space: &Space,
+        original_name: &str,
+        captured: crate::extract::CapturedSource,
+    ) -> Result<SourceItem, String> {
+        let content_hash = sha256_bytes(captured.bytes());
+        let text = captured.extract_text()?;
+        let title = Path::new(original_name)
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or(original_name);
@@ -6044,18 +6055,45 @@ mod tests {
     }
 
     #[test]
-    fn replacing_a_file_after_capture_keeps_its_original_hash_and_text() {
+    fn replacing_a_file_after_capture_does_not_hide_the_next_import() {
         let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("knowledge");
+        std::fs::create_dir_all(&folder).unwrap();
+        let space = engine.add_space("Knowledge", "knowledge", &folder).unwrap();
         let path = temp.path().join("source.txt");
         std::fs::write(&path, "abc").unwrap();
-
-        let source = crate::extract::CapturedSource::read(&path).unwrap();
+        let captured = crate::extract::CapturedSource::read(&path).unwrap();
         std::fs::write(&path, "xyz").unwrap();
+
+        let first = engine
+            .ingest_captured_file(&space, "source.txt", captured)
+            .unwrap();
+        let import = || {
+            engine
+                .ingest_files(&space.slug, &[path.to_string_lossy().into_owned()])
+                .unwrap()[0]
+                .source
+                .clone()
+                .unwrap()
+        };
+        let second = import();
+        assert_ne!(first.filename, second.filename);
+        assert_eq!(second.filename, import().filename);
+
+        let sources = folder.join(".cowiki/sources");
+        let original = std::fs::read_to_string(sources.join(first.filename)).unwrap();
+        let replacement = std::fs::read_to_string(sources.join(second.filename)).unwrap();
+        assert!(original.ends_with("\n\nabc\n"));
+        assert!(replacement.ends_with("\n\nxyz\n"));
         assert_eq!(
-            super::sha256_bytes(source.bytes()),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            super::frontmatter_field(&original, "source_hash").as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
-        assert_eq!(source.extract_text().unwrap(), "abc");
+        assert_eq!(
+            super::frontmatter_field(&replacement, "source_hash"),
+            Some(super::sha256_bytes(b"xyz"))
+        );
     }
 
     #[test]
