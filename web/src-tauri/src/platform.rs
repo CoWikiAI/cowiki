@@ -12,6 +12,18 @@ pub fn home_dir() -> Option<PathBuf> {
         .find(|path| path.is_absolute())
 }
 
+#[cfg(not(windows))]
+fn app_identifier() -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct TauriConfig {
+        identifier: String,
+    }
+    serde_json::from_str::<TauriConfig>(include_str!("../tauri.conf.json"))
+        .ok()
+        .map(|config| config.identifier)
+        .filter(|identifier| !identifier.is_empty())
+}
+
 // Desktop and its MCP subprocess must open the same index even when HOME is
 // absent (normal on Windows). Never silently create an index in the working tree.
 //
@@ -22,10 +34,11 @@ pub fn metadata_dir() -> Result<PathBuf, String> {
     metadata_from_override(cowiki_home_override(), home_dir(), || {
         #[cfg(not(windows))]
         {
-            // Match Tauri PathResolver::app_data_dir without creating a window,
-            // so the MCP subprocess also finds older HOME-less installations.
-            let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
-            dirs::data_dir().map(|base| base.join(&context.config().identifier))
+            // Match Tauri PathResolver::app_data_dir without invoking
+            // `tauri::generate_context!()` a second time (which defines a
+            // duplicate `_EMBED_INFO_PLIST` symbol in macOS dev builds).
+            let identifier = app_identifier()?;
+            dirs::data_dir().map(|base| base.join(identifier))
         }
         #[cfg(windows)]
         {
@@ -70,6 +83,12 @@ fn resolve_metadata_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn app_identifier_matches_tauri_config() {
+        assert_eq!(app_identifier().as_deref(), Some("app.cowiki.desktop"));
+    }
 
     #[test]
     fn metadata_keeps_home_layout_and_legacy_app_data_fallback() {
