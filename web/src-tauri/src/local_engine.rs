@@ -1195,7 +1195,7 @@ impl LocalEngine {
     }
 
     /// Import files from disk, extracting text from any binary format
-    /// `extract::read_source_file` recognizes. Keeps going past a single
+    /// `extract::CapturedSource` recognizes. Keeps going past a single
     /// file's failure — an unsupported format or an unreadable file in a
     /// multi-select should not block the rest of the batch.
     pub fn ingest_files(
@@ -1230,16 +1230,9 @@ impl LocalEngine {
 
     fn ingest_one_file(&self, space: &Space, source_path: &str) -> Result<SourceItem, String> {
         let path = Path::new(source_path);
-        if !crate::extract::is_supported(path) {
-            // Fail before reading the file at all — no point hashing a
-            // potentially large file CoWiki already knows it can't parse.
-            return Err(format!(
-                "'{source_path}' is not a supported source format (supported: {})",
-                crate::extract::all_supported_extensions().join(", ")
-            ));
-        }
-        let text = crate::extract::read_source_file(path)?;
-        let content_hash = sha256_file(path)?;
+        let captured = crate::extract::CapturedSource::read(path)?;
+        let content_hash = sha256_bytes(captured.bytes());
+        let text = captured.extract_text()?;
         let original_name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -3153,23 +3146,6 @@ fn yaml_string(value: &str) -> String {
     )
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let bytes_read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        if bytes_read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..bytes_read]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
 fn source_hash_matches(path: &Path, expected_hash: &str, expected_url: Option<&str>) -> bool {
     std::fs::read_to_string(path).ok().is_some_and(|existing| {
         let hash = frontmatter_field(&existing, "source_hash")
@@ -3588,7 +3564,7 @@ mod tests {
         assert!(recent.iter().all(|page| page.modified_at > 0));
         assert_eq!(engine.recent_pages("demo", 1).unwrap().len(), 1);
     }
-    use super::{sha256_file, CloudLink, LocalEngine, NOT_FOUND_ERROR};
+    use super::{CloudLink, LocalEngine, NOT_FOUND_ERROR};
     use git2::Repository;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -5959,12 +5935,21 @@ mod tests {
         let space = engine.add_space("Knowledge", "knowledge", &folder).unwrap();
 
         let source_path = temp.path().join("report.txt");
-        std::fs::write(&source_path, "First draft of the report.").unwrap();
+        let raw = " First draft of the report.\r\n";
+        std::fs::write(&source_path, raw).unwrap();
         let first = engine
             .ingest_files(&space.slug, &[source_path.to_string_lossy().into_owned()])
             .unwrap();
         assert_eq!(first.len(), 1);
         let first = first[0].source.clone().unwrap();
+
+        let stored =
+            std::fs::read_to_string(folder.join(".cowiki/sources").join(&first.filename)).unwrap();
+        assert_eq!(
+            super::frontmatter_field(&stored, "source_hash"),
+            Some(super::sha256_bytes(raw.as_bytes()))
+        );
+        assert!(stored.ends_with("\n\nFirst draft of the report.\n"));
 
         // Re-importing the identical file (e.g. a re-synced folder, or the
         // user clicking Import twice) should land on the exact same path,
@@ -5982,7 +5967,8 @@ mod tests {
         // A different file that happens to share the original's name
         // should not silently overwrite it, but re-importing *that* file
         // again should still be idempotent (same suffix every time).
-        std::fs::write(&source_path, "Genuinely different content, same filename.").unwrap();
+        // Even when trimming renders both files identically, the raw bytes differ.
+        std::fs::write(&source_path, raw.trim()).unwrap();
         let collision_a = engine
             .ingest_files(&space.slug, &[source_path.to_string_lossy().into_owned()])
             .unwrap();
@@ -6058,15 +6044,18 @@ mod tests {
     }
 
     #[test]
-    fn source_hashing_streams_the_complete_file() {
+    fn replacing_a_file_after_capture_keeps_its_original_hash_and_text() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("source.txt");
         std::fs::write(&path, "abc").unwrap();
 
+        let source = crate::extract::CapturedSource::read(&path).unwrap();
+        std::fs::write(&path, "xyz").unwrap();
         assert_eq!(
-            sha256_file(&path).unwrap(),
+            super::sha256_bytes(source.bytes()),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+        assert_eq!(source.extract_text().unwrap(), "abc");
     }
 
     #[test]
