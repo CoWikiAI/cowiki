@@ -225,6 +225,18 @@ export const editorTheme = EditorView.theme({
     fontWeight: '500',
     textDecoration: 'none',
   },
+  '.cm-lp-assignee': {
+    backgroundColor: C.accentSoft,
+    color: 'var(--color-accent-ink)',
+    borderRadius: '4px',
+    padding: '0 5px',
+    fontSize: '0.88em',
+    fontWeight: '500',
+  },
+  '.cm-lp-mention': {
+    color: C.accent,
+    fontWeight: '500',
+  },
   '.cm-lp-image': {
     maxWidth: '100%', maxHeight: '480px',
     borderRadius: '6px', display: 'block', margin: '0.4rem 0',
@@ -248,6 +260,12 @@ export const editorTheme = EditorView.theme({
     overflow: 'hidden',
   },
   '.cm-tooltip-autocomplete ul li': { padding: '3px 10px', fontSize: '13px' },
+  '.cm-tooltip-autocomplete ul li .cm-completionDetail': {
+    marginLeft: '8px',
+    color: C.muted,
+    fontSize: '12px',
+    fontStyle: 'normal',
+  },
   '.cm-tooltip-autocomplete ul li[aria-selected]': {
     backgroundColor: C.accentSoft, color: C.ink,
   },

@@ -12,7 +12,7 @@ import {
 import type { Components } from 'react-markdown';
 import { CALLOUT_SEP, calloutOf } from '@/lib/callouts';
 import { C } from '@/lib/design';
-import { wikilinkFromHref } from '@/lib/obsidian-markdown';
+import { assigneeFromHref, wikilinkFromHref } from '@/lib/obsidian-markdown';
 import { openExternalUrl } from '@/external-links';
 import { HighlightedCode } from './HighlightedCode';
 
@@ -65,6 +65,10 @@ function AssetImage({ src, alt, loadAsset, ...rest }: ImgHTMLAttributes<HTMLImag
 }
 
 function WikiAnchor({ href, children, onWikilink, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { onWikilink?: (target: string) => void }) {
+  const assignee = assigneeFromHref(href);
+  if (assignee !== null) {
+    return <span className="reader-assignee">@{assignee}</span>;
+  }
   const target = wikilinkFromHref(href);
   if (target !== null) {
     return (

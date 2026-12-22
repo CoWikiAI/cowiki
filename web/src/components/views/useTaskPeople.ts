@@ -11,7 +11,7 @@ export interface TaskMember {
 
 /** Space member directory for task assignment; active only for Cloud-linked Spaces. */
 export function useTaskPeople(directory?: TaskDirectory) {
-  const [cloud, setCloud] = useState<{ viewer: string | null; members: TaskMember[] } | null>(null);
+  const [cloud, setCloud] = useState<{ directory: TaskDirectory; viewer: string | null; members: TaskMember[] } | null>(null);
 
   useEffect(() => {
     if (!directory) return;
@@ -27,16 +27,17 @@ export function useTaskPeople(directory?: TaskDirectory) {
         seen.add(handle);
         members.push({ handle, name: member.name || handle });
       }
-      setCloud({ viewer: taskHandle(viewer?.mention ?? null), members });
+      setCloud({ directory, viewer: taskHandle(viewer?.mention ?? null), members });
     }).catch(() => {
       if (active) setCloud(null);
     });
     return () => { active = false; };
   }, [directory]);
 
-  const linked = Boolean(directory && cloud?.viewer);
-  const me = linked ? cloud!.viewer : null;
-  const members = useMemo(() => (linked ? cloud!.members : []), [linked, cloud]);
+  const current = directory && cloud?.directory === directory ? cloud : null;
+  const linked = Boolean(current?.viewer);
+  const me = linked ? current!.viewer : null;
+  const members = useMemo(() => (linked ? current!.members : []), [linked, current]);
   return { me, members, linked };
 }
 

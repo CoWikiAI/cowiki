@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import { LivePreviewEditor, type LivePreviewEditorHandle } from '@/components/editor/LivePreviewEditor';
+import type { MemberMentionSource } from '@/components/editor/memberMention';
 import { ObsidianReaderContext, withObsidianReader } from '@/components/ObsidianReader';
 import {
   joinLeadingTitle,
@@ -46,6 +47,7 @@ interface JournalsViewProps {
   onWikilink?: (target: string) => void;
   loadAsset?: (fromPath: string, src: string) => Promise<string>;
   getPageSlugs?: () => string[];
+  getMentionSource?: () => MemberMentionSource | null | undefined;
   now?: () => Date;
   /** A day picked in the Journals calendar: shown and scrolled to (a new nonce repeats it). */
   jumpTo?: { key: string; nonce: number } | null;
@@ -186,7 +188,7 @@ interface EditSession {
 
 /** One day of the journal, read and written in place (Journals, and Home's today). */
 export function JournalDay({
-  entry, today, read, write, registerFlush, createToday, onOpenPage, onWikilink, loadAsset, getPageSlugs, onSettled, onFinishEdit,
+  entry, today, read, write, registerFlush, createToday, onOpenPage, onWikilink, loadAsset, getPageSlugs, getMentionSource, onSettled, onFinishEdit,
 }: JournalDayProps) {
   const { t, locale, intl } = useI18n();
   // undefined while loading; null when today's file does not exist yet.
@@ -343,6 +345,7 @@ export function JournalDay({
             onWikilink={async (target) => { if (await flush()) onWikilink?.(target); }}
             loadImage={loadAsset ? (src) => loadAsset(entry.path, src) : undefined}
             getPageSlugs={getPageSlugs}
+            getMentionSource={getMentionSource}
             className="doc-editor"
             style={{ height: 'auto' }}
           />

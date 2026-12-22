@@ -58,6 +58,7 @@ import { PageReader } from '../components/PageReader';
 import { TransferDialog } from '../components/TransferDialog';
 import { NotificationsPage } from '../components/notifications/NotificationsPage';
 import { CloudNotificationsPage } from '../cloud/CloudNotificationsPage';
+import { cloudSpaceRoute } from '../cloud/routes';
 import { notificationUnreadCount } from '../api';
 import { CommentsProvider, CommentsPanel, CommentsHeaderToggle, commentMarkdownComponents } from '../components/PageCommentsLayer';
 import { C } from '@/lib/design';
@@ -107,6 +108,8 @@ import { createCloudClient } from '@/cloud/client';
 import { cloudPageCommentStore, desktopPageCommentStore } from '@/lib/page-comment-store';
 import { openExternalUrl } from '@/external-links';
 import { TasksView } from '../components/views/TasksView';
+import { useTaskPeople } from '../components/views/useTaskPeople';
+import type { MemberMentionSource } from '../components/editor/memberMention';
 import { FlashcardsView } from '../components/views/FlashcardsView';
 import { JournalDay, JournalsView } from '../components/views/JournalsView';
 import { JournalCalendar } from '../components/views/JournalCalendar';
@@ -1606,6 +1609,14 @@ export function MainLayout() {
     return null;
   }, [activeWorkspace, cloudClient, cloudSession, commentCloudSpace, desktop]);
 
+  const cloudDirectory = commentStore?.scope === 'cloud' ? commentStore : undefined;
+  const spacePeople = useTaskPeople(cloudDirectory);
+  const getMentionSource = useCallback((): MemberMentionSource | null => (
+    spacePeople.linked
+      ? { members: spacePeople.members, currentUserHandle: spacePeople.me }
+      : null
+  ), [spacePeople.linked, spacePeople.me, spacePeople.members]);
+
   // Execute a pending rename/delete from the tree menus.
   const handlePathOp = async () => {
     if (!pathOp || !activeWorkspace) return;
@@ -2180,6 +2191,22 @@ export function MainLayout() {
                     onSignOut={handleLogout}
                     embedded
                     onUnreadChange={setNotifUnread}
+                    onOpenNotification={(notification) => {
+                      if (
+                        desktop
+                        && activeWorkspace
+                        && commentCloudSpace?.slug === activeWorkspace.slug
+                        && commentCloudSpace.id === notification.spaceId
+                      ) {
+                        void selectPage(
+                          activeWorkspace,
+                          conceptIdFromPath(notification.pagePath),
+                          notification.pagePath,
+                        );
+                        return;
+                      }
+                      navigate(cloudSpaceRoute(notification.spaceId, 'wiki', notification.pagePath));
+                    }}
                   />
                 ) : <NotificationsPage onUnreadChange={setNotifUnread} />
 
@@ -2367,6 +2394,7 @@ export function MainLayout() {
                     onWikilink={(target) => { void openWikilink(target); }}
                     loadImage={canReadAssets ? loadAssetUrl : undefined}
                     getPageSlugs={() => (activeWorkspace ? collectSlugs(spacePages[activeWorkspace.id] || []) : [])}
+                    getMentionSource={getMentionSource}
                   />
                 ) : (
                   // Fill the content box edge-to-edge: the doc scrolls on the left
@@ -2436,6 +2464,7 @@ export function MainLayout() {
                     onWikilink={(target) => { void openWikilink(target); }}
                     loadAsset={canReadAssets ? loadAssetFrom : undefined}
                     getPageSlugs={() => collectSlugs(spacePages[activeWorkspace.id] || [])}
+                    getMentionSource={getMentionSource}
                   />
                   </div>
                 </div>
@@ -2460,6 +2489,7 @@ export function MainLayout() {
                           onFinishEdit={() => setHomeRefreshTick((tick) => tick + 1)}
                           loadAsset={canReadAssets ? loadAssetFrom : undefined}
                           getPageSlugs={() => collectSlugs(spacePages[activeWorkspace.id] || [])}
+                          getMentionSource={getMentionSource}
                         />
                       )}
                       recent={activeLocal ? (recent?.spaceSlug === activeWorkspace.slug ? recent.pages : []) : null}

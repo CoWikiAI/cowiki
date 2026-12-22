@@ -9,6 +9,7 @@ import { autocompletion, completionStatus } from '@codemirror/autocomplete';
 import type { CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 import { caretAfterMarkup, livePreview, livePreviewConfig, livePreviewTables } from './livePreview';
 import { markdownEditing } from './markdownEditing';
+import { createMemberMentionCompletion, type MemberMentionSource } from './memberMention';
 import { WikiLink, Frontmatter } from './markdownExtensions';
 import { editorTheme, editorHighlighting } from './theme';
 
@@ -23,6 +24,8 @@ export interface LivePreviewEditorProps {
   loadImage?: (src: string) => Promise<string>;
   /** Candidate slugs for `[[` autocompletion. */
   getPageSlugs?: () => string[];
+  /** Shared Space teammates for `@` mentions and task assignment (Cloud-linked Spaces only). */
+  getMentionSource?: () => MemberMentionSource | null | undefined;
   /** Caret position when the editor opens; it starts at the top otherwise. */
   initialCursor?: number;
   /** Keep the caret's line this far below the top of the editor, as it was when clicked. */
@@ -54,6 +57,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorHandle, LivePreview
   onWikilink,
   loadImage,
   getPageSlugs,
+  getMentionSource,
   initialCursor,
   initialCursorTop,
   onBlur,
@@ -66,9 +70,9 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorHandle, LivePreview
   const applyingExternalDoc = useRef(false);
 
   // Keep callbacks fresh without recreating the editor.
-  const callbacks = useRef({ onDocChanged, onRequestSave, onWikilink, loadImage, getPageSlugs, onBlur, onEscape });
+  const callbacks = useRef({ onDocChanged, onRequestSave, onWikilink, loadImage, getPageSlugs, getMentionSource, onBlur, onEscape });
   useEffect(() => {
-    callbacks.current = { onDocChanged, onRequestSave, onWikilink, loadImage, getPageSlugs, onBlur, onEscape };
+    callbacks.current = { onDocChanged, onRequestSave, onWikilink, loadImage, getPageSlugs, getMentionSource, onBlur, onEscape };
   });
 
   useEffect(() => {
@@ -96,6 +100,10 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorHandle, LivePreview
         validFor: /^[^\][|]*$/,
       };
     };
+
+    const memberMentionCompletion = createMemberMentionCompletion(
+      () => callbacks.current.getMentionSource?.(),
+    );
 
     const anchor = initialCursor === undefined
       ? undefined
@@ -141,7 +149,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorHandle, LivePreview
               return true;
             },
           }])),
-          autocompletion({ override: [wikilinkCompletion], icons: false }),
+          autocompletion({ override: [wikilinkCompletion, memberMentionCompletion], icons: false }),
           Prec.high(keymap.of([
             {
               key: 'Mod-s',

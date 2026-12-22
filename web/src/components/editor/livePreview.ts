@@ -309,6 +309,9 @@ function buildDecorations(view: EditorView): Built {
   /** True when a selection endpoint or range touches [from, to]. */
   const reveal = (from: number, to: number) =>
     state.selection.ranges.some((r) => r.from <= to && r.to >= from);
+  /** True only when the caret sits strictly inside (from, to) or a selection crosses it. */
+  const revealStrict = (from: number, to: number) =>
+    state.selection.ranges.some((r) => (r.empty ? r.from > from && r.from < to : r.from < to && r.to > from));
   /** Reveal across the whole line(s) the range sits on (for block markup). */
   const revealLine = (from: number, to: number) =>
     reveal(doc.lineAt(from).from, doc.lineAt(Math.min(to, doc.length)).to);
@@ -447,13 +450,16 @@ function buildDecorations(view: EditorView): Built {
 
           case 'Link': {
             if (extTaskMarkers.has(nFrom)) return false;
+            const node = nodeRef.node;
+            const url = node.getChild('URL');
+            if (!url && /^\[(?:assignee|assigned-by)::[ \t]*@[a-z0-9][a-z0-9_-]{0,38}\]$/i.test(state.sliceDoc(nFrom, nTo))) {
+              return false;
+            }
             markSkip(nFrom, nTo);
             if (reveal(nFrom, nTo)) return;
             // `[!tip]` opening a callout is not a link (see Blockquote).
             if (state.sliceDoc(nFrom, nFrom + 2) === '[!' && inside(nodeRef.node, new Set(['Blockquote']))) return false;
-            const node = nodeRef.node;
             const marks = node.getChildren('LinkMark');
-            const url = node.getChild('URL');
             // `[text](url)` → keep `text`, hide the brackets and the URL tail.
             if (marks.length >= 2) {
               const textFrom = marks[0].to;
@@ -655,7 +661,7 @@ function buildDecorations(view: EditorView): Built {
       if (line.text.length > 0) {
         const at = tree.resolveInner(line.from, 1);
         if (!inside(at, NO_GAPS)) {
-          decorateInlineExtensions(line.text, line.from, reveal, overlapsSkip, markSkip, decos);
+          decorateInlineExtensions(line.text, line.from, reveal, revealStrict, overlapsSkip, markSkip, decos);
         }
       }
       if (line.to >= to) break;
@@ -667,6 +673,10 @@ function buildDecorations(view: EditorView): Built {
 }
 
 const INLINE_COMMENT = /%%[^%\n]+%%/g;
+const INLINE_TASK_ID = /[ \t]?<!-- cowiki-task:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12} -->/gi;
+const INLINE_ASSIGNED_BY = /(^|[ \t])(\[assigned-by::[ \t]*@[a-z0-9][a-z0-9_-]{0,38}\])(?=[ \t]|$)/gi;
+const INLINE_ASSIGNEE = /(^|[ \t])(\[assignee::[ \t]*)(@[a-z0-9][a-z0-9_-]{0,38})(\])(?=[ \t]|$)/gi;
+const INLINE_MENTION = /(^|[\s([（【「、，：；])(@[a-z0-9][a-z0-9_-]{0,38})(?![a-z0-9_-]|\.[a-z0-9])/gi;
 const INLINE_CLOZE = /\{\{cloze:?\s+((?:(?!\}\})[^\n])+?)\}\}/g;
 const INLINE_HIGHLIGHT = /==([^=\n]+?)==/g;
 const INLINE_TAG = /(^|[\s，。？！：；、（）【】《》“”‘’])(#[\p{L}][\p{L}\p{N}_/-]*)/gu;
@@ -676,10 +686,55 @@ function decorateInlineExtensions(
   text: string,
   lineFrom: number,
   reveal: (from: number, to: number) => boolean,
+  revealStrict: (from: number, to: number) => boolean,
   overlapsSkip: (from: number, to: number) => boolean,
   markSkip: (from: number, to: number) => void,
   decos: Range<Decoration>[],
 ) {
+  for (const match of text.matchAll(INLINE_TASK_ID)) {
+    const start = lineFrom + match.index;
+    const end = start + match[0].length;
+    if (overlapsSkip(start, end)) continue;
+    markSkip(start, end);
+    if (revealStrict(start, end)) decos.push(Decoration.mark({ class: 'cm-lp-comment' }).range(start, end));
+    else decos.push(hide.range(start, end));
+  }
+
+  for (const match of text.matchAll(INLINE_ASSIGNED_BY)) {
+    const lead = match[1];
+    const start = lineFrom + match.index;
+    const fieldStart = start + lead.length;
+    const end = fieldStart + match[2].length;
+    if (overlapsSkip(fieldStart, end)) continue;
+    markSkip(fieldStart, end);
+    if (revealStrict(fieldStart, end)) {
+      decos.push(Decoration.mark({ class: 'cm-lp-mark-dim' }).range(fieldStart, end));
+    } else {
+      decos.push(hide.range(start, end));
+    }
+  }
+
+  for (const match of text.matchAll(INLINE_ASSIGNEE)) {
+    const lead = match[1];
+    const prefix = match[2];
+    const handle = match[3];
+    const start = lineFrom + match.index + lead.length;
+    const handleStart = start + prefix.length;
+    const handleEnd = handleStart + handle.length;
+    const end = handleEnd + match[4].length;
+    if (overlapsSkip(start, end)) continue;
+    markSkip(start, end);
+    if (reveal(start, end)) {
+      decos.push(Decoration.mark({ class: 'cm-lp-mark-dim' }).range(start, handleStart));
+      decos.push(Decoration.mark({ class: 'cm-lp-assignee' }).range(handleStart, handleEnd));
+      decos.push(Decoration.mark({ class: 'cm-lp-mark-dim' }).range(handleEnd, end));
+    } else {
+      decos.push(hide.range(start, handleStart));
+      decos.push(Decoration.mark({ class: 'cm-lp-assignee' }).range(handleStart, handleEnd));
+      decos.push(hide.range(handleEnd, end));
+    }
+  }
+
   for (const match of text.matchAll(INLINE_COMMENT)) {
     const start = lineFrom + match.index;
     const end = start + match[0].length;
@@ -733,6 +788,15 @@ function decorateInlineExtensions(
     decos.push(Decoration.mark({
       class: FLASHCARD_TAG.test(tag) ? 'cm-lp-card-tag' : 'cm-lp-tag',
     }).range(start, end));
+  }
+
+  for (const match of text.matchAll(INLINE_MENTION)) {
+    const lead = match[1];
+    const mention = match[2];
+    const start = lineFrom + match.index + lead.length;
+    const end = start + mention.length;
+    if (overlapsSkip(start, end)) continue;
+    decos.push(Decoration.mark({ class: 'cm-lp-mention' }).range(start, end));
   }
 }
 
