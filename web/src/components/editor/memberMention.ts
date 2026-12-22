@@ -129,7 +129,6 @@ export function createMemberMentionCompletion(
       from: atPos,
       options,
       filter: false,
-      validFor: /^@[a-z0-9_-]*$/i,
     };
   };
 }

@@ -149,7 +149,11 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorHandle, LivePreview
               return true;
             },
           }])),
-          autocompletion({ override: [wikilinkCompletion, memberMentionCompletion], icons: false }),
+          autocompletion({
+            override: [wikilinkCompletion, memberMentionCompletion],
+            icons: false,
+            interactionDelay: 0,
+          }),
           Prec.high(keymap.of([
             {
               key: 'Mod-s',

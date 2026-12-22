@@ -92,16 +92,21 @@ test('Cloud-linked editor injects task assignment and prose @mentions cleanly in
   const editor = page.locator('.cm-content');
   await expect(editor).toBeVisible();
 
-  // Move to end of the task line and trigger @bob assignment.
+  // Move to end of the task line, open @ popup first, then narrow to @bob.
   const taskLine = page.locator('.cm-line', { hasText: 'Ship release' });
   await taskLine.click();
   await page.keyboard.press('End');
-  await page.keyboard.type(' @bo');
+  await page.keyboard.type(' @');
 
   const menu = page.locator('.cm-tooltip-autocomplete');
   await expect(menu).toBeVisible();
+  await expect(menu).toContainText('@alice');
+  await expect(menu).toContainText('@bob');
+
+  await page.keyboard.type('bo');
   await expect(menu).toContainText('@bob');
   await expect(menu).toContainText('assign');
+  await expect(menu).not.toContainText('@alice');
   await page.keyboard.press('Enter');
 
   // Live Preview shows clean @bob badge and hides raw metadata.

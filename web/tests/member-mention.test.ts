@@ -62,11 +62,18 @@ test('picking a teammate in prose, mid-task, or on an already assigned task inse
 test('member completion matches display names as well as handles and skips code/emails/local Spaces', () => {
   const complete = createMemberMentionCompletion(() => ({ members: MEMBERS, currentUserHandle: 'alice' }));
 
-  // Matches display name "Qinghao" -> @wfnuser
+  // Matches display name "Qinghao" -> @wfnuser, and leaves validFor unset so
+  // custom filter:false re-queries on every character typed after '@'.
   const s1 = stateWith('Ping @qing');
   const res1 = complete(new CompletionContext(s1, s1.doc.length, false));
   assert.ok(res1);
+  assert.equal(res1.filter, false);
+  assert.equal(res1.validFor, undefined);
   assert.deepEqual(res1.options.map((o) => o.label), ['@wfnuser']);
+
+  // Unmatched query returns null so the popup closes.
+  const sNone = stateWith('Ping @nobody');
+  assert.equal(complete(new CompletionContext(sNone, sNone.doc.length, false)), null);
 
   // Task line indicates "assign" in detail
   const s2 = stateWith('- [ ] Review PR @bo');
