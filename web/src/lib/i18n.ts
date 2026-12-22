@@ -558,7 +558,7 @@ export const ZH_CN = {
   'Full access': '完全权限',
   'Standard (recommended)': '标准（推荐）',
   'Full access (high risk)': '完全权限（高风险）',
-  'Uses the default DSH sandbox and asks before sensitive actions. Current Draft is locked.': '使用 DSH 默认沙箱，敏感操作会先询问；当前草稿保持锁定。',
+  'Uses the default DSH sandbox and asks before sensitive actions. Choosing Current Draft requires Full access.': '使用 DSH 默认沙箱，敏感操作会先询问；选择当前草稿需先启用完全权限。',
   'Enable full access…': '启用完全权限…',
   'Disable full access': '关闭完全权限',
   'Enable full access for DeepSeek Harness?': '为 DeepSeek Harness 启用完全权限？',

@@ -309,6 +309,7 @@ export function AgentPanel({
   ));
   const [fullAccess, setFullAccess] = useState(false);
   const [fullAccessDialogOpen, setFullAccessDialogOpen] = useState(false);
+  const [pendingLiveAfterFullAccess, setPendingLiveAfterFullAccess] = useState(false);
   const [draftModel, setDraftModel] = useState<string | null>(() => agentModels?.[defaultAgent] ?? null);
   const lastDefaultAgent = useRef<AgentKind>(defaultAgent);
   useEffect(() => {
@@ -318,6 +319,7 @@ export function AgentPanel({
     setDraftMode(agentIsIsolated(defaultAgent) ? 'background' : 'live');
     setFullAccess(false);
     setFullAccessDialogOpen(false);
+    setPendingLiveAfterFullAccess(false);
     setDraftModel(agentModels?.[defaultAgent] ?? null);
   }, [agentModels, defaultAgent]);
   const [showHistory, setShowHistory] = useState(false);
@@ -518,8 +520,27 @@ export function AgentPanel({
 
   const disableFullAccess = () => {
     setFullAccess(false);
+    setPendingLiveAfterFullAccess(false);
     // Current Draft for DSH is only reachable with full access.
     if (agentIsIsolated(draftAgent) && draftMode === 'live') setDraftMode('background');
+  };
+
+  /** Selecting Current Draft for Standard DSH starts the full-access opt-in
+   * instead of silently doing nothing; confirming selects Current Draft. */
+  const chooseDraftMode = (mode: AgentMode) => {
+    if (mode === 'live' && agentIsIsolated(draftAgent) && !fullAccess) {
+      setPendingLiveAfterFullAccess(true);
+      setFullAccessDialogOpen(true);
+      return;
+    }
+    setDraftMode(mode);
+  };
+
+  const enableFullAccess = () => {
+    setFullAccess(true);
+    if (pendingLiveAfterFullAccess) setDraftMode('live');
+    setPendingLiveAfterFullAccess(false);
+    setFullAccessDialogOpen(false);
   };
 
   const activeBusy = active ? isBusy(active.status) : false;
@@ -663,6 +684,7 @@ export function AgentPanel({
                     setDraftModel(agentModels?.[next] ?? null);
                     setFullAccess(false);
                     setFullAccessDialogOpen(false);
+                    setPendingLiveAfterFullAccess(false);
                     if (agentIsIsolated(next)) setDraftMode('background');
                     setFeedback(null);
                   }}
@@ -693,12 +715,20 @@ export function AgentPanel({
                         <span className="flex h-7 min-w-0 flex-1 items-center rounded-md bg-bg-secondary px-2 text-meta font-medium text-text ring-1 ring-inset ring-border-soft">
                           {t('Standard (recommended)')}
                         </span>
-                        <Button type="button" variant="outline" size="xs" onClick={() => setFullAccessDialogOpen(true)}>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => {
+                            setPendingLiveAfterFullAccess(false);
+                            setFullAccessDialogOpen(true);
+                          }}
+                        >
                           {t('Enable full access…')}
                         </Button>
                       </div>
                       <p className="text-meta leading-[1.5] text-text-tertiary">
-                        {t('Uses the default DSH sandbox and asks before sensitive actions. Current Draft is locked.')}
+                        {t('Uses the default DSH sandbox and asks before sensitive actions. Choosing Current Draft requires Full access.')}
                       </p>
                     </>
                   )}
@@ -714,31 +744,25 @@ export function AgentPanel({
               )}
               <fieldset className="flex flex-col gap-1.5">
                 <legend className="mb-1.5 text-meta font-medium text-text-secondary">{t('Where it works')}</legend>
-                {agentIsIsolated(draftAgent) && !fullAccess ? (
-                  <div className="flex h-7 items-center rounded-md bg-bg-secondary px-2 text-meta font-medium text-text ring-1 ring-inset ring-border-soft">
-                    {t('New Agent Change')}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-0.5 rounded-lg bg-bg-secondary p-0.5 ring-1 ring-inset ring-border-soft" role="radiogroup" aria-label={t('Where it works')}>
-                    {(['live', 'background'] as const).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        role="radio"
-                        aria-checked={draftMode === mode}
-                        className={cn(
-                          'h-7 rounded-md px-2 text-meta transition-colors',
-                          draftMode === mode
-                            ? 'bg-panel font-medium text-text shadow-[var(--shadow-chip)] ring-1 ring-border'
-                            : 'text-text-tertiary hover:text-text-secondary',
-                        )}
-                        onClick={() => setDraftMode(mode)}
-                      >
-                        {mode === 'live' ? t('Current Draft') : t('New Agent Change')}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <div className="grid grid-cols-2 gap-0.5 rounded-lg bg-bg-secondary p-0.5 ring-1 ring-inset ring-border-soft" role="radiogroup" aria-label={t('Where it works')}>
+                  {(['live', 'background'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="radio"
+                      aria-checked={draftMode === mode}
+                      className={cn(
+                        'h-7 rounded-md px-2 text-meta transition-colors',
+                        draftMode === mode
+                          ? 'bg-panel font-medium text-text shadow-[var(--shadow-chip)] ring-1 ring-border'
+                          : 'text-text-tertiary hover:text-text-secondary',
+                      )}
+                      onClick={() => chooseDraftMode(mode)}
+                    >
+                      {mode === 'live' ? t('Current Draft') : t('New Agent Change')}
+                    </button>
+                  ))}
+                </div>
                 <p className="text-meta leading-[1.5] text-text-tertiary">
                   {draftMode === 'live'
                     ? t(agentIsIsolated(draftAgent)
@@ -799,11 +823,11 @@ export function AgentPanel({
       )}
       <FullAccessDialog
         open={fullAccessDialogOpen}
-        onOpenChange={setFullAccessDialogOpen}
-        onConfirm={() => {
-          setFullAccess(true);
-          setFullAccessDialogOpen(false);
+        onOpenChange={(open) => {
+          setFullAccessDialogOpen(open);
+          if (!open) setPendingLiveAfterFullAccess(false);
         }}
+        onConfirm={enableFullAccess}
       />
     </aside>
   );

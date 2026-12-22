@@ -40,7 +40,6 @@ test('DeepSeek Harness is confined to an isolated Agent Change in the sidebar an
   assert.match(panel, /agentIsIsolated\(agent\) && !useFullAccess \? 'background' : mode/);
   assert.match(panel, /if \(agentIsIsolated\(next\)\) setDraftMode\('background'\)/);
   assert.match(panel, /agentIsIsolated\(draftAgent\) && !fullAccess \? 'background' : mode/);
-  assert.match(panel, /\{agentIsIsolated\(draftAgent\) && !fullAccess \? \(/);
   assert.match(panel, /<ClosedModelLabel models=\{activeModels\} model=\{active\.model\} \/>/);
   assert.match(panel, /const agentIsIsolated = \(agent: AgentKind\) => agentDefinition\(agent\)\.isolated;/);
   assert.match(
@@ -76,6 +75,15 @@ test('full access is a DeepSeek Harness-only, acknowledged opt-in', () => {
   assert.match(panel, /active\.fullAccess && \(/);
   assert.match(panel, /Full access is on/);
   assert.match(panel, /Full access \(high risk\)/);
+  // The location control always shows Current Draft + New Agent Change, for
+  // every Agent. For Standard DSH, clicking Current Draft starts the full-access
+  // opt-in dialog and confirming selects Current Draft.
+  assert.doesNotMatch(panel, /\{agentIsIsolated\(draftAgent\) && !fullAccess \? \(/);
+  assert.match(panel, /const chooseDraftMode = \(mode: AgentMode\) =>/);
+  assert.match(panel, /mode === 'live' && agentIsIsolated\(draftAgent\) && !fullAccess/);
+  assert.match(panel, /setPendingLiveAfterFullAccess\(true\)/);
+  assert.match(panel, /if \(pendingLiveAfterFullAccess\) setDraftMode\('live'\)/);
+  assert.match(panel, /onClick=\{\(\) => chooseDraftMode\(mode\)\}/);
 
   // Backend: only DSH may request it, and DSH's permission mode is always
   // pinned explicitly so an inherited env var cannot widen a standard session.
@@ -91,7 +99,7 @@ test('full-access risk copy is translated in both English and Chinese', () => {
     'Full access',
     'Standard (recommended)',
     'Full access (high risk)',
-    'Uses the default DSH sandbox and asks before sensitive actions. Current Draft is locked.',
+    'Uses the default DSH sandbox and asks before sensitive actions. Choosing Current Draft requires Full access.',
     'Enable full access…',
     'Disable full access',
     'Enable full access for DeepSeek Harness?',

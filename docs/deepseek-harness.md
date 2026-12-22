@@ -46,9 +46,10 @@ sign in to DeepSeek Harness Desktop again and re-check the Agent.
 By default DeepSeek Harness runs in **New Agent Change** (an isolated worktree)
 with DSH's `workspace-write` sandbox and `ask` approval policy. CoWiki pins
 `DSH_PERMISSION_MODE=workspace-write` for Standard sessions, so an inherited
-`DSH_PERMISSION_MODE` in the environment cannot silently widen them. The
-Current Draft option is not offered in Standard and the backend rejects a Live
-DSH session, so expected edits go through CoWiki's diff review and merge.
+`DSH_PERMISSION_MODE` in the environment cannot silently widen them. Standard
+sessions start in New Agent Change; the backend rejects a Live DSH session
+unless the explicit full-access opt-in is present, so expected edits go
+through CoWiki's diff review and merge.
 
 Rationale: in the verified DSH build, a workspace write tool call executed
 without asking CoWiki for a `session/request_permission` approval. DSH owns its
@@ -76,16 +77,18 @@ mounted in v1.
 ### Full access (high risk)
 
 DeepSeek Harness has a per-session, **default-off** full-access opt-in. The
-person must click **Enable full access…**, read the blocking risk dialog and
-tick its acknowledgment before **Enable full access** becomes clickable.
-When enabled:
+person must click **Enable full access…** (or choose **Current Draft** in
+Standard), read the blocking risk dialog and tick its acknowledgment before
+**Enable full access** becomes clickable. When enabled:
 
 - CoWiki launches DSH with `DSH_PERMISSION_MODE=danger-full-access` (DSH's
   full-access sandbox plus approval policy `never`).
-- **Current Draft** becomes selectable in addition to New Agent Change. Choosing
-  Current Draft writes directly to real files with no diff review or merge.
-  Staying in New Agent Change keeps the review flow, but DSH's tools are not
-  confined to the worktree (see above).
+- **Current Draft** can now be selected in addition to New Agent Change. (In
+  Standard the location control still shows both choices, like other Agents;
+  clicking Current Draft opens this risk dialog and confirming selects it.)
+  Choosing Current Draft writes directly to real files with no diff review or
+  merge. Staying in New Agent Change keeps the review flow, but DSH's tools are
+  not confined to the worktree (see above).
 - The new-session form and the active session show warning copy / a **Full
   access** badge. The dialog lists the risks: files outside the workspace,
   local commands, network access, no per-action approvals for CoWiki to
@@ -161,9 +164,11 @@ Suggested check (macOS / Linux):
 2. Run CoWiki from this branch (`cd web && npm ci && npm run desktop:dev`) or
    install the PR's build.
 3. Open a Space. In the Agent panel choose **DeepSeek Harness**. Confirm the
-   standard permission is selected, the location is fixed to **New Agent
-   Change**, and the model picker shows `DeepSeek Account · …`; the default
-   should be `DeepSeek Account · DeepSeek-V4.1-Flash`.
+   Standard permission is selected, **New Agent Change** is active, both
+   location choices are visible (clicking **Current Draft** in Standard should
+   open the full-access risk dialog — cancel it to stay Standard), and the
+   model picker shows `DeepSeek Account · …`; the default should be
+   `DeepSeek Account · DeepSeek-V4.1-Flash`.
 4. Send a short message (e.g. ask it to reply `OK`). Confirm the reply appears
    and the model label matches.
 5. Ask it to edit a test page in the Agent Change, confirm the file change is
