@@ -77,9 +77,8 @@ function frontmatterSources(document: string): PageSource[] {
     const raw: unknown = sourcePairs[0].value;
     const seen = new Set<string>();
     const results: PageSource[] = [];
-    for (const item of isSeq(raw) ? raw.items : [raw]) {
-      if (!isScalar(item) || typeof item.value !== 'string') continue;
-      const normalized = normalizeSource(item.value);
+    for (const value of sourceValues(raw)) {
+      const normalized = normalizeSource(value);
       if (!normalized) continue;
       const key = normalized.kind === 'url' ? `url:${normalized.url}` : `file:${normalized.path}`;
       if (seen.has(key)) continue;
@@ -91,6 +90,25 @@ function frontmatterSources(document: string): PageSource[] {
     // Malformed frontmatter must not prevent reading the page.
     return [];
   }
+}
+
+function sourceValues(raw: unknown): string[] {
+  // A YAML list already has explicit boundaries, including commas within URLs.
+  if (isSeq(raw)) {
+    return raw.items.flatMap((item) => isScalar(item) && typeof item.value === 'string' ? [item.value] : []);
+  }
+  if (!isScalar(raw) || typeof raw.value !== 'string') return [];
+  const value = raw.value.trim();
+  if (!value.includes(',')) return [value];
+
+  // Match OKF's source_references before URL parsing can absorb a local path.
+  // A comma in one filename is literal unless each part names a Markdown file.
+  const parts = value.split(',');
+  if (normalizeSource(value)?.kind === 'file' &&
+      !parts.every((part) => /\.md$/i.test(part.trim()) && normalizeSource(part)?.kind === 'file')) {
+    return [value];
+  }
+  return parts;
 }
 
 function normalizeSource(raw: string): PageSource | null {

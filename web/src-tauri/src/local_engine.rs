@@ -3371,7 +3371,12 @@ fn commits_for_path(
     walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
         .map_err(|error| error.to_string())?;
     let mut history = Vec::new();
-    for oid in walk.take(MAX_PAGE_COMMIT_SCAN) {
+    for (scanned, oid) in walk.enumerate() {
+        // Bound the extra history, not the latest commit lookup. An infrequently
+        // edited page may predate the entire window of unrelated changes.
+        if scanned >= MAX_PAGE_COMMIT_SCAN && !history.is_empty() {
+            break;
+        }
         let commit = repo
             .find_commit(oid.map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())?;
@@ -5286,6 +5291,42 @@ mod tests {
     }
 
     #[test]
+    fn page_provenance_keeps_latest_commit_beyond_the_history_window() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = Repository::init(temp.path()).unwrap();
+        let author = git2::Signature::now("Alice", "alice@example.com").unwrap();
+        let mut tree = repo.treebuilder(None).unwrap();
+        tree.insert("guide.md", repo.blob(b"Guide").unwrap(), 0o100644)
+            .unwrap();
+        let guide = repo.find_tree(tree.write().unwrap()).unwrap();
+        let original = repo
+            .commit(Some("HEAD"), &author, &author, "Add guide", &guide, &[])
+            .unwrap();
+        let mut head = repo.find_commit(original).unwrap();
+        for i in 1..=500 {
+            let diary = repo.blob(i.to_string().as_bytes()).unwrap();
+            tree.insert("diary.md", diary, 0o100644).unwrap();
+            let next = repo.find_tree(tree.write().unwrap()).unwrap();
+            let oid = repo
+                .commit(Some("HEAD"), &author, &author, "Diary", &next, &[&head])
+                .unwrap();
+            head = repo.find_commit(oid).unwrap();
+            if i == 499 || i == 500 {
+                let history = super::page_provenance(&repo, Path::new("guide.md"))
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("missing guide after {i} unrelated commits"));
+                assert_eq!(history.commits.len(), 1);
+                assert_eq!(history.commit.unwrap().oid, original.to_string());
+            }
+        }
+        let diary = super::page_provenance(&repo, Path::new("diary.md"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(diary.commits.len(), 20);
+        assert_eq!(diary.commits[0].oid, head.id().to_string());
+    }
+
+    #[test]
     fn page_provenance_lists_recent_commits_for_the_page_only() {
         let temp = tempfile::tempdir().unwrap();
         let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
@@ -5310,13 +5351,7 @@ mod tests {
             .write_page(&space.slug, "beta", "# Beta\n\nunrelated\n")
             .unwrap();
         engine
-            .submit_with_message(
-                &space.slug,
-                &[],
-                "Add beta only",
-                "Bob",
-                "bob@example.com",
-            )
+            .submit_with_message(&space.slug, &[], "Add beta only", "Bob", "bob@example.com")
             .unwrap();
 
         engine

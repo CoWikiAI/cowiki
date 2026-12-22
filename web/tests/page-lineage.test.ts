@@ -61,6 +61,35 @@ sources: https://example.com/report
   assert.equal(lineage.review?.number, 12);
 });
 
+test('mixed scalar sources never send a local filename as part of a URL', () => {
+  const url = { kind: 'url', url: 'https://example.org/guide' };
+  const file = { kind: 'file', path: 'notes.md' };
+  const read = (raw: string) => pageLineage(`---\nsources: "${raw}"\n---\n`).sources;
+  assert.deepEqual(read('https://example.org/guide, notes.md'), [url, file]);
+  assert.deepEqual(read('notes.md, https://example.org/guide'), [file, url]);
+  assert.deepEqual(read('https://example.org/guide,../private.md,notes.md,notes.md'), [url, file]);
+});
+
+test('only scalar reference lists split: preserve comma filenames and literal YAML items', () => {
+  const filename = { kind: 'file', path: 'notes, 2026.md' };
+  assert.deepEqual(pageLineage('---\nsources: "notes, 2026.md"\n---\n').sources, [filename]);
+  assert.deepEqual(pageLineage('---\nsources: "notes.md, reports/b.md"\n---\n').sources, [
+    { kind: 'file', path: 'notes.md' },
+    { kind: 'file', path: 'reports/b.md' },
+  ]);
+  assert.deepEqual(pageLineage(`---
+sources:
+  - "notes, 2026.md"
+  - "one.md, two.md"
+  - "https://example.org/guide?a=b,c"
+---
+`).sources, [
+    filename,
+    { kind: 'file', path: 'one.md, two.md' },
+    { kind: 'url', url: 'https://example.org/guide?a=b,c' },
+  ]);
+});
+
 test('page lineage falls back to single commit when provenance omits commits array', () => {
   const lineage = pageLineage('# Note', {
     commit: {
