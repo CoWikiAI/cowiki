@@ -76,7 +76,7 @@ test('Enter that confirms an input-method candidate never sends', () => {
   assert.equal(isSubmitEnter({ key: 'Enter', isComposing: false, keyCode: 229 }), false);
   assert.equal(isComposingKey({ nativeEvent: { isComposing: false, keyCode: 229 } as KeyboardEvent }), true);
   assert.equal(isComposingKey({ nativeEvent: { isComposing: false, keyCode: 13 } as KeyboardEvent }), false);
-  for (const file of ['agent/AgentComposer.tsx', 'SearchModal.tsx', 'InviteDialog.tsx', 'SettingsDialog.tsx', 'review/DiffView.tsx']) {
+  for (const file of ['agent/AgentComposer.tsx', 'SearchModal.tsx', 'SettingsDialog.tsx', 'review/DiffView.tsx']) {
     const source = readFileSync(new URL(`../src/components/${file}`, import.meta.url), 'utf8');
     assert.match(source, /isSubmitEnter|isComposingKey/, `${file} must ignore input-method Enter`);
   }

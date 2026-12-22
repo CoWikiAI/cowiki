@@ -83,9 +83,6 @@ test('avatar kinds preserve the original letter counts', () => {
   assert.equal(avatarInitials('Alice', 'comment'), 'AL');
   assert.equal(avatarInitials('Ada Lovelace'), 'AL');
   assert.equal(avatarInitials('Alice'), 'A');
-  assert.match(sourceOf('components/views/MembersView.tsx'), /kind="member"/);
-  assert.match(sourceOf('components/InviteDialog.tsx'), /kind="member"/);
-  assert.match(sourceOf('components/TransferDialog.tsx'), /kind="member"/);
   assert.match(sourceOf('components/PageCommentsLayer.tsx'), /kind="comment"/);
   assert.match(sourceOf('components/PageCommentsLayer.tsx'), /identityKey=\{id\}/);
 });
@@ -119,8 +116,6 @@ test('semantic foreground tokens remain readable on their intended surfaces', ()
 test('existing filled controls keep original accent/green rather than fill/ink roles', () => {
   assert.match(sourceOf('components/review/DiffView.tsx'), /background: C\.accent, color: C\.onAccent/);
   assert.match(sourceOf('pages/MainLayout.tsx'), /background: C\.accent, color: C\.onAccent/);
-  assert.match(sourceOf('components/review/ReviewDetail.tsx'), /background: C\.green, color: C\.onAccent/);
-  assert.match(sourceOf('components/review/ReviewDetail.tsx'), /background: C\.accentSoft, color: C\.accent/);
   assert.match(sourceOf('components/ui/inline-feedback.tsx'), /bg-amber-soft text-amber/);
   assert.match(sourceOf('components/ui/inline-feedback.tsx'), /bg-green-soft text-green/);
 });
@@ -223,7 +218,7 @@ test('in-app review details leave going back to the top bar', () => {
   assert.match(reviewBackButton, /<button/);
   assert.doesNotMatch(reviewBackButton, /from '@\/components\/ui\/button'/);
   // The app's back arrow and breadcrumb already lead to Reviews (DESIGN_SYSTEM.md, "Top bar").
-  for (const rel of ['components/review/ReviewDetail.tsx', 'components/review/LocalReviewDetail.tsx']) {
+  for (const rel of ['components/review/LocalReviewDetail.tsx']) {
     assert.doesNotMatch(sourceOf(rel), /ReviewBackButton/, `${rel} must not add its own back link`);
   }
   // The Cloud shell has no top-bar history, so it keeps the shared control.

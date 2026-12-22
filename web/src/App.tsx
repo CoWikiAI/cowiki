@@ -78,8 +78,10 @@ export default function App() {
           <Route path="/" element={isDesktopClient()
             ? <ProtectedRoute><MainLayout /></ProtectedRoute>
             : <Navigate to="/cloud" replace />} />
-          {/* All content in one layout — no page transitions */}
-          <Route path="/*" element={<ProtectedRoute><MainLayout /></ProtectedRoute>} />
+          {/* Desktop local routes render MainLayout; browser fallback redirects to CoWiki Cloud. */}
+          <Route path="/*" element={isDesktopClient()
+            ? <ProtectedRoute><MainLayout /></ProtectedRoute>
+            : <Navigate to="/cloud" replace />} />
         </Routes>
       </BrowserRouter>
     </I18nProvider>
