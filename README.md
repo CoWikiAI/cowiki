@@ -23,7 +23,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/cowiki-desktop.png" alt="CoWiki reviewing local Markdown changes beside an embedded Claude Code terminal" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cowiki-desktop-dark.png" />
+    <img src="docs/assets/cowiki-desktop.png" alt="CoWiki desktop showing a night cycling study, its two sources, and the Codex conversation that updated the Wiki page" />
+  </picture>
 </p>
 
 <p align="center">
@@ -40,7 +43,7 @@
 | --- | --- |
 | **Local Spaces** | A Space is an ordinary folder. No account, server, or external database is required. |
 | **Agent-compiled Wiki** | Add URLs, PDFs, documents, spreadsheets, or slides. Agents compile them into structured, linked knowledge. |
-| **Bring your own agents** | Use the built-in Codex and Claude terminals, or let Grok, Antigravity, and other file/MCP-capable agents work on the same Space. |
+| **Bring your own agents** | Work with Codex or Claude Code in the Agent sidebar, or let Grok, Antigravity, and other file/MCP-capable agents work on the same Space. |
 | **Git-based review** | Inspect human and agent edits as diffs, then merge, discard, commit, or checkpoint them. |
 | **OKF-native** | CoWiki follows [Google's Open Knowledge Format v0.1](docs/okf-v0.1.md), keeping knowledge readable, linked, and portable. |
 | **Collaboration-ready** | The same local Space can later gain cloud publishing, permissions, and team review. |
