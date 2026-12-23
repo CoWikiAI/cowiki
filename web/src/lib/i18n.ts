@@ -502,6 +502,7 @@ export const ZH_CN = {
   'Failed to add source: {error}': '添加来源失败：{error}',
   'Unknown error': '未知错误',
   'Ready for {agent} to organize': '可以交给 {agent} 整理',
+  'Only extracted text is saved from PDFs. Keep the original and check for missing scanned pages.': '仅保存了从 PDF 提取的文字。请保留原件并核对扫描页。',
   'Saved locally and added to the OKF and search indexes.': '已保存在本地，并加入 OKF 与搜索索引。',
   'Added to this Space and its search index.': '已加入此空间及其搜索索引。',
   'Reading and extracting one source…': '正在读取并解析 1 个来源…',
