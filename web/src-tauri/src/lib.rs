@@ -379,9 +379,10 @@ fn local_rename_path(
     space_slug: String,
     from: String,
     to: String,
+    title: Option<String>,
 ) -> Result<usize, String> {
     let _mutation = engine.lock_mutations()?;
-    engine.rename_path(&space_slug, &from, &to)
+    engine.rename_path_with_title(&space_slug, &from, &to, title.as_deref())
 }
 
 #[tauri::command]

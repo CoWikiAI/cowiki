@@ -1148,12 +1148,19 @@ fn replace_index(path: &Path, text: &str, record_change: impl FnOnce()) -> io::R
 /// Reviewing a conforming draft only updates generated listings. Keep their
 /// prior text, not a Git snapshot of the entire Space, for error recovery.
 pub fn refresh_review_indexes(root: &Path) -> Result<(), String> {
-    let mut originals = Vec::new();
-    let result = refresh_progressive_indexes_with(root, |path, previous| {
-        originals.push((path.to_path_buf(), previous));
-    });
-    if let Err(mut error) = result {
-        for (path, previous) in originals.into_iter().rev() {
+    refresh_progressive_indexes_reversible(root).map(|_| ())
+}
+
+/// Listings rewritten by a refresh, with the text each one had before.
+#[derive(Default)]
+pub struct IndexChanges(Vec<(PathBuf, Option<String>)>);
+
+impl IndexChanges {
+    /// Put every listing back, newest change first. Returns what could not be
+    /// restored.
+    pub fn restore(self) -> Vec<String> {
+        let mut failures = Vec::new();
+        for (path, previous) in self.0.into_iter().rev() {
             let restored = match previous {
                 Some(text) => replace_index(&path, &text, || {}),
                 None => index_metadata(&path).and_then(|metadata| {
@@ -1165,12 +1172,28 @@ pub fn refresh_review_indexes(root: &Path) -> Result<(), String> {
                 }),
             };
             if let Err(cause) = restored {
-                error.push_str(&format!("; could not restore {}: {cause}", path.display()));
+                failures.push(format!("could not restore {}: {cause}", path.display()));
             }
+        }
+        failures
+    }
+}
+
+/// Refresh every listing. A failed refresh undoes itself; a successful one
+/// returns its changes so the caller can undo them if a later step fails.
+pub fn refresh_progressive_indexes_reversible(root: &Path) -> Result<IndexChanges, String> {
+    let mut changes = IndexChanges::default();
+    let result = refresh_progressive_indexes_with(root, |path, previous| {
+        changes.0.push((path.to_path_buf(), previous));
+    });
+    if let Err(mut error) = result {
+        for failure in changes.restore() {
+            error.push_str("; ");
+            error.push_str(&failure);
         }
         return Err(error);
     }
-    Ok(())
+    Ok(changes)
 }
 
 fn refresh_progressive_indexes_with(

@@ -1358,30 +1358,48 @@ impl LocalEngine {
 
     /// Rename or move a page or folder and update links to it (and relative
     /// links inside it) in other pages. Returns how many pages were updated.
+    #[cfg(test)]
     pub fn rename_path(&self, space_slug: &str, from: &str, to: &str) -> Result<usize, String> {
+        self.rename_path_with_title(space_slug, from, to, None)
+    }
+
+    /// Same as [`Self::rename_path`], and also writes `title` into the renamed
+    /// page or folder index so the sidebar shows the name the user typed.
+    pub fn rename_path_with_title(
+        &self,
+        space_slug: &str,
+        from: &str,
+        to: &str,
+        title: Option<&str>,
+    ) -> Result<usize, String> {
         let space = self.find_space(space_slug)?;
         okf::ensure_supported_for_write(&space.local_path)?;
+        let from_rel = from.to_string();
+        let to_rel = to.to_string();
         let from = ui_path(&space.local_path, from)?;
         let to = ui_path(&space.local_path, to)?;
         ensure_inside(&space.local_path, &from)?;
         ensure_inside(&space.local_path, &to)?;
-        if from.is_file()
-            && (DocumentKind::from_path(&from) != DocumentKind::Concept
-                || DocumentKind::from_path(&to) != DocumentKind::Concept)
-        {
+        if from.is_file() && (!is_sidebar_file(&from) || !is_sidebar_file(&to)) {
             return Err("index.md and log.md are reserved by OKF".to_string());
         }
         if !from.exists() {
             return Err("the item to rename no longer exists".to_string());
         }
-        if to.exists() {
+        let same_item = same_location(&from, &to);
+        if to.exists() && !same_item {
             return Err("an item with that name already exists".to_string());
         }
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
+        let original_title_doc =
+            title_document_path(&from).and_then(|path| std::fs::read_to_string(path).ok());
         let before = knowledge_index::FileIndex::scan(&space.local_path)?;
-        std::fs::rename(&from, &to).map_err(|error| format!("cannot rename item: {error}"))?;
+        let moved = from_rel != to_rel;
+        let new_folders = to
+            .ancestors()
+            .skip(1)
+            .take_while(|folder| !folder.exists())
+            .map(Path::to_path_buf)
+            .collect::<Vec<_>>();
         let relative = |path: &Path| {
             path.strip_prefix(&space.local_path)
                 .unwrap_or(path)
@@ -1390,31 +1408,81 @@ impl LocalEngine {
                 .collect::<Vec<_>>()
                 .join("/")
         };
-        if to.is_file() {
-            retitle_renamed_page(&from, &to)?;
+        let mut on_disk = false;
+        let mut relinked = Vec::new();
+        let mut listings = okf::IndexChanges::default();
+        let finish = (|| {
+            if moved {
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                }
+                rename_on_disk(&from, &to)?;
+                on_disk = true;
+            }
+            retitle_renamed_item(&from, &to, title)?;
+            if moved {
+                let after = knowledge_index::FileIndex::scan(&space.local_path)?;
+                let pages = after
+                    .files()
+                    .iter()
+                    // Folder listings are regenerated below.
+                    .filter(|path| {
+                        !path.starts_with(".cowiki/")
+                            && !matches!(path.rsplit('/').next(), Some("index.md" | "log.md"))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                crate::link_rewrite::update_links_after_move(
+                    &space.local_path,
+                    &relative(&from),
+                    &relative(&to),
+                    &before,
+                    &after,
+                    &pages,
+                    &mut relinked,
+                )?;
+            }
+            listings = okf::refresh_progressive_indexes_reversible(&space.local_path)?;
+            // Last: it is one transaction, so a failure leaves the old index.
+            self.rebuild_search_index(space_slug)
+        })();
+        let Err(mut error) = finish else {
+            return Ok(relinked.len());
+        };
+
+        // Undo in reverse order. Contents go back while the item is still at
+        // its new path, which is where the recorded paths point.
+        let mut failures = listings.restore();
+        for (page, body) in relinked.iter().rev() {
+            if let Err(cause) =
+                crate::link_rewrite::replace_page(&space.local_path.join(page), body)
+            {
+                failures.push(format!("could not restore {page}: {cause}"));
+            }
         }
-        let after = knowledge_index::FileIndex::scan(&space.local_path)?;
-        let pages = after
-            .files()
-            .iter()
-            // Folder listings are regenerated below.
-            .filter(|path| {
-                !path.starts_with(".cowiki/")
-                    && !matches!(path.rsplit('/').next(), Some("index.md" | "log.md"))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let updated = crate::link_rewrite::update_links_after_move(
-            &space.local_path,
-            &relative(&from),
-            &relative(&to),
-            &before,
-            &after,
-            &pages,
-        )?;
-        okf::refresh_progressive_indexes(&space.local_path)?;
-        self.rebuild_search_index(space_slug)?;
-        Ok(updated.len())
+        if on_disk || !moved {
+            if let (Some(path), Some(body)) = (title_document_path(&to), original_title_doc) {
+                if std::fs::read_to_string(&path).ok().as_ref() != Some(&body) {
+                    if let Err(cause) = std::fs::write(&path, body) {
+                        failures.push(format!("could not restore {}: {cause}", relative(&path)));
+                    }
+                }
+            }
+        }
+        if on_disk {
+            if let Err(cause) = rename_on_disk(&to, &from) {
+                failures.push(format!("could not restore {}: {cause}", relative(&from)));
+            }
+        }
+        for folder in &new_folders {
+            // Only removes folders this rename created and left empty.
+            let _ = std::fs::remove_dir(folder);
+        }
+        for failure in failures {
+            error.push_str("; ");
+            error.push_str(&failure);
+        }
+        Err(error)
     }
 
     pub fn delete_path(&self, space_slug: &str, value: &str) -> Result<(), String> {
@@ -3477,46 +3545,147 @@ fn frontmatter_field(body: &str, key: &str) -> Option<String> {
     None
 }
 
-/// A page's `title` property usually mirrors its file name (Obsidian has no
-/// separate title; imports and new pages copy the name). When it still does,
-/// renaming the file renames the title too, so the tree shows the new name.
-fn retitle_renamed_page(from: &Path, to: &Path) -> Result<(), String> {
-    let stem = |path: &Path| {
+fn is_sidebar_file(path: &Path) -> bool {
+    DocumentKind::from_path(path) == DocumentKind::Concept || crate::html_assets::is_html(path)
+}
+
+fn same_location(from: &Path, to: &Path) -> bool {
+    if from == to {
+        return true;
+    }
+    match (from.canonicalize(), to.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn rename_on_disk(from: &Path, to: &Path) -> Result<(), String> {
+    if from == to {
+        return Ok(());
+    }
+    if same_location(from, to) {
+        let temp = from.with_file_name(format!("cowiki-rename-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::rename(from, &temp).map_err(|error| format!("cannot rename item: {error}"))?;
+        if let Err(error) = std::fs::rename(&temp, to) {
+            let _ = std::fs::rename(&temp, from);
+            return Err(format!("cannot rename item: {error}"));
+        }
+        return Ok(());
+    }
+    std::fs::rename(from, to).map_err(|error| format!("cannot rename item: {error}"))
+}
+
+fn title_document_path(path: &Path) -> Option<PathBuf> {
+    if path.is_dir() {
+        Some(path.join("index.md"))
+    } else if path.is_file() && DocumentKind::from_path(path) == DocumentKind::Concept {
+        Some(path.to_path_buf())
+    } else {
+        None
+    }
+}
+
+fn item_name(path: &Path) -> String {
+    let file_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    if file_name.to_lowercase().ends_with(".md") || crate::html_assets::is_html(path) {
         path.file_stem()
             .unwrap_or_default()
             .to_string_lossy()
             .to_string()
-    };
-    let (old_name, new_name) = (stem(from), stem(to));
-    if old_name == new_name {
+    } else {
+        file_name
+    }
+}
+
+/// After a rename, keep the sidebar title in sync with the name the user typed.
+/// A move that keeps the same file or folder name leaves a custom title alone.
+fn retitle_renamed_item(from: &Path, to: &Path, title: Option<&str>) -> Result<(), String> {
+    let old_name = item_name(from);
+    let new_name = item_name(to);
+    let name_changed = old_name != new_name;
+    if !name_changed && title.is_none() {
         return Ok(());
     }
-    let Ok(body) = std::fs::read_to_string(to) else {
+    let Some(document) = title_document_path(to) else {
         return Ok(());
     };
-    let Some(rest) = body.strip_prefix("---\n") else {
+    if !document.is_file() {
         return Ok(());
-    };
-    let Some(end) = rest.find("\n---") else {
-        return Ok(());
-    };
-    let mut changed = false;
-    let frontmatter = rest[..end]
-        .lines()
-        .map(|line| match line.strip_prefix("title:") {
-            Some(value) if value.trim().trim_matches(['"', '\'']) == old_name => {
-                changed = true;
-                format!("title: {}", yaml_string(&new_name))
+    }
+    let body = std::fs::read_to_string(&document).map_err(|error| error.to_string())?;
+    let new_title = title
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&new_name);
+    let updated = set_display_title(&body, new_title);
+    if updated != body {
+        std::fs::write(&document, updated).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn set_display_title(body: &str, new_title: &str) -> String {
+    let old_title = okf::display_metadata(body).0;
+    let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
+    let mut in_frontmatter = false;
+    let mut saw_frontmatter = false;
+    let mut wrote_frontmatter_title = false;
+    let mut wrote_heading = false;
+    for (index, line) in lines.iter_mut().enumerate() {
+        if index == 0 && line.trim() == "---" {
+            in_frontmatter = true;
+            saw_frontmatter = true;
+            continue;
+        }
+        if in_frontmatter {
+            if line.trim() == "---" {
+                in_frontmatter = false;
+                continue;
             }
-            _ => line.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    if !changed {
-        return Ok(());
+            if line.starts_with("title:") {
+                *line = format!("title: {}", yaml_string(new_title));
+                wrote_frontmatter_title = true;
+            }
+            continue;
+        }
+        if !wrote_heading {
+            if let Some(heading) = line.strip_prefix("# ") {
+                if old_title
+                    .as_deref()
+                    .is_none_or(|title| heading.trim() == title)
+                {
+                    *line = format!("# {new_title}");
+                }
+                wrote_heading = true;
+            }
+        }
     }
-    let updated = format!("---\n{frontmatter}{}", &rest[end..]);
-    std::fs::write(to, updated).map_err(|error| error.to_string())
+    if saw_frontmatter && !wrote_frontmatter_title {
+        if let Some(end) = lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, line)| line.trim() == "---")
+        {
+            lines.insert(end.0, format!("title: {}", yaml_string(new_title)));
+            wrote_frontmatter_title = true;
+        }
+    }
+    if !wrote_frontmatter_title && !wrote_heading {
+        if lines.first().is_some_and(|line| !line.is_empty()) {
+            lines.insert(0, String::new());
+        }
+        lines.insert(0, format!("# {new_title}"));
+    }
+    let mut updated = lines.join("\n");
+    if body.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated
 }
 
 pub(crate) fn markdown_title(body: &str) -> Option<String> {
@@ -4556,6 +4725,221 @@ mod tests {
             .create_folder(&space.slug, "../escape", Some("wiki"))
             .is_err());
         assert!(engine.delete_path(&space.slug, "../outside").is_err());
+    }
+
+    #[test]
+    fn renaming_a_folder_updates_the_title_shown_in_the_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(folder.join("Test")).unwrap();
+        std::fs::write(folder.join("Test/index.md"), "# Raw\n").unwrap();
+        std::fs::write(folder.join("Test/note.md"), "# Note\n").unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+
+        engine
+            .rename_path_with_title(&space.slug, "Test", "Inbox", Some("Inbox"))
+            .unwrap();
+
+        assert!(folder.join("Inbox").is_dir());
+        assert!(!folder.join("Test").exists());
+        let after = engine.list_pages(&space.slug).unwrap();
+        let renamed = after.iter().find(|item| item.path == "Inbox").unwrap();
+        assert_eq!(renamed.title, "Inbox");
+        assert!(std::fs::read_to_string(folder.join("Inbox/index.md"))
+            .unwrap()
+            .starts_with("# Inbox\n"));
+    }
+
+    #[test]
+    fn renaming_a_page_updates_a_title_that_differs_from_the_file_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("ocr方案验证.md"),
+            "---\ntitle: CoWiki 桌面端 OCR 集成方案调研\n---\n\n# CoWiki 桌面端 OCR 集成方案调研\n",
+        )
+        .unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+
+        engine
+            .rename_path_with_title(
+                &space.slug,
+                "ocr方案验证.md",
+                "OCR 集成.md",
+                Some("OCR 集成"),
+            )
+            .unwrap();
+
+        let after = engine.list_pages(&space.slug).unwrap();
+        let renamed = after
+            .iter()
+            .find(|item| item.path == "OCR 集成.md")
+            .unwrap();
+        assert_eq!(renamed.title, "OCR 集成");
+        let body = std::fs::read_to_string(folder.join("OCR 集成.md")).unwrap();
+        assert!(body.contains("title: \"OCR 集成\"") || body.contains("title: OCR 集成"));
+        assert!(body.contains("# OCR 集成"));
+    }
+
+    #[test]
+    fn renaming_an_html_file_keeps_its_extension() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(folder.join("paper")).unwrap();
+        std::fs::write(folder.join("paper/index.html"), "<h1>Paper</h1>").unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+
+        engine
+            .rename_path(&space.slug, "paper/index.html", "paper/report.html")
+            .unwrap();
+
+        assert!(folder.join("paper/report.html").is_file());
+        assert!(!folder.join("paper/index.html").exists());
+        let after = engine.list_pages(&space.slug).unwrap();
+        let paper = after.iter().find(|item| item.path == "paper").unwrap();
+        assert!(paper
+            .children
+            .iter()
+            .any(|item| item.path == "paper/report.html"));
+    }
+
+    #[test]
+    fn renaming_a_folder_can_change_only_letter_case() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(folder.join("Wiki")).unwrap();
+        std::fs::write(folder.join("Wiki/index.md"), "# Wiki\n").unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+
+        engine
+            .rename_path_with_title(&space.slug, "Wiki", "wiki", Some("wiki"))
+            .unwrap();
+
+        let names: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().any(|name| name == "wiki"), "{names:?}");
+        let after = engine.list_pages(&space.slug).unwrap();
+        let renamed = after
+            .iter()
+            .find(|item| item.path.eq_ignore_ascii_case("wiki") && item.kind == "folder")
+            .unwrap();
+        assert_eq!(renamed.title, "wiki");
+    }
+
+    /// Every file and folder in a Space with its text, to compare before/after.
+    fn space_contents(root: &Path) -> Vec<(String, Option<String>)> {
+        let mut found = walkdir::WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|entry| entry.file_name() != ".git")
+            .map(|entry| entry.unwrap())
+            .map(|entry| {
+                (
+                    super::normalize_path(entry.path().strip_prefix(root).unwrap()),
+                    std::fs::read_to_string(entry.path()).ok(),
+                )
+            })
+            .collect::<Vec<_>>();
+        found.sort();
+        found
+    }
+
+    fn space_for_failed_rename(temp: &Path) -> (LocalEngine, super::Space, std::path::PathBuf) {
+        let engine = LocalEngine::open(&temp.join("metadata")).unwrap();
+        let folder = temp.join("notes");
+        std::fs::create_dir_all(folder.join("Old")).unwrap();
+        std::fs::write(folder.join("Old/index.md"), "# Custom\n").unwrap();
+        std::fs::write(folder.join("Old/Note.md"), "# Note\n\n[home](../Home.md)\n").unwrap();
+        std::fs::write(
+            folder.join("Home.md"),
+            "# Home\n\n[[Old/Note]] [note](Old/Note.md)\n",
+        )
+        .unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+        (engine, space, folder)
+    }
+
+    #[test]
+    fn a_rename_that_fails_while_refreshing_listings_restores_every_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let (engine, space, folder) = space_for_failed_rename(temp.path());
+        // A folder where a listing should be makes the refresh fail.
+        std::fs::create_dir_all(folder.join("Broken/index.md")).unwrap();
+        let before = space_contents(&folder);
+
+        for (from, to, title) in [
+            ("Old", "New", "New"),
+            ("Old", "old", "old"),
+            ("Old", "Archive/2026/New", "New"),
+            ("Old/Note.md", "Old/Renamed.md", "Renamed"),
+            ("Home.md", "Home.md", "Start"),
+        ] {
+            let error = engine
+                .rename_path_with_title(&space.slug, from, to, Some(title))
+                .unwrap_err();
+            assert!(error.contains("not a regular index file"), "{error}");
+            assert!(!error.contains("could not restore"), "{error}");
+            assert_eq!(space_contents(&folder), before, "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn a_rename_that_fails_while_indexing_restores_every_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let (engine, space, folder) = space_for_failed_rename(temp.path());
+        let before = space_contents(&folder);
+        engine
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_rename BEFORE DELETE ON indexed_pages
+                 BEGIN SELECT RAISE(ABORT, 'index unavailable'); END;",
+            )
+            .unwrap();
+
+        let error = engine
+            .rename_path_with_title(&space.slug, "Old", "New", Some("New"))
+            .unwrap_err();
+        assert!(error.contains("index unavailable"), "{error}");
+        assert_eq!(space_contents(&folder), before);
+
+        engine
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_rename;")
+            .unwrap();
+        let updated = engine
+            .rename_path_with_title(&space.slug, "Old", "New", Some("New"))
+            .unwrap();
+        assert_eq!(updated, 1);
+        assert!(std::fs::read_to_string(folder.join("Home.md"))
+            .unwrap()
+            .contains("[note](New/Note.md)"));
+    }
+
+    #[test]
+    fn renaming_onto_an_existing_item_reports_that_the_name_is_taken() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(folder.join("Wiki")).unwrap();
+        std::fs::write(folder.join("Wiki/index.md"), "# Wiki\n").unwrap();
+        std::fs::create_dir_all(folder.join("journal")).unwrap();
+        std::fs::write(folder.join("journal/index.md"), "# journal\n").unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+
+        let error = engine
+            .rename_path(&space.slug, "journal", "Wiki")
+            .expect_err("rename onto an existing folder must fail");
+        assert!(error.contains("already exists"), "{error}");
     }
 
     #[test]

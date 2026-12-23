@@ -281,8 +281,8 @@ export function validateOkf(
 }
 
 /** Resolves to the number of pages whose links were updated. */
-export function renamePath(spaceSlug: string, from: string, to: string): Promise<number> {
-  return invoke('local_rename_path', { spaceSlug, from, to });
+export function renamePath(spaceSlug: string, from: string, to: string, title?: string): Promise<number> {
+  return invoke('local_rename_path', { spaceSlug, from, to, title });
 }
 
 export function deletePath(spaceSlug: string, path: string): Promise<void> {
