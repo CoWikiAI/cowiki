@@ -261,6 +261,7 @@ fn inspect(root: &Path, fields: Vec<String>, selection: Selection) -> Result<Rep
     };
     let today = okf::utc_today_iso();
     let mut collect = |path: &str, md: &str, lines: RangeInclusive<usize>| {
+        let md = md.strip_prefix('\u{feff}').unwrap_or(md);
         let meta = okf::parse_metadata(md);
         if changed.is_some_and(|page| page != path && !meta.is_human_verified())
             || meta.status != "active"

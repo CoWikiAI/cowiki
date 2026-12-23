@@ -53,6 +53,18 @@ fn requires_explicit_equivalence_and_cites_exact_original_lines() {
 }
 
 #[test]
+fn utf8_bom_preserves_verification_and_retirement() {
+    let reference = policy("退款期限：7 天");
+    let retired = "\u{feff}---\nstatus: retired\n---\n\n退款期限：14 天";
+    assert!(!flagged(&check(&reference, retired, &["退款期限"])));
+
+    let verified = format!("\u{feff}{reference}").replace('\n', "\r\n");
+    let report = check(&verified, "退款期限：14 天", &["退款期限"]);
+    assert!(flagged(&report));
+    assert_eq!(report.comparisons[0].claims[0].citation, "a.md#L8-L8");
+}
+
+#[test]
 fn compares_only_supported_values_with_compatible_units() {
     for (field, first, second, conflict) in [
         ("退款期限", "7 天", "14天", true),
