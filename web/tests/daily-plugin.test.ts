@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createPluginHost, createSpaceActivationTracker, type BuiltinPlugin, type PluginSnapshot } from '../src/plugins/host.ts';
+import { BUILTIN_PLUGINS } from '../src/plugins/builtins.ts';
 import { dailyNotesPlugin } from '../src/plugins/daily-notes.ts';
 import { createSpacePageAdapter, type SpacePagePorts } from '../src/plugins/space-pages.ts';
 import { parseSpaceFeatures, saveSpaceFeatures, DEFAULT_SPACE_FEATURES, type SpaceFeatures } from '../src/lib/space-features.ts';
@@ -315,6 +316,29 @@ test('saving only a local preference does not materialize Space defaults or rewr
     write: async () => { assert.fail('unchanged Space settings must not be rewritten'); } }, structuredClone(base), base);
 });
 
+test('built-in views follow the current Space and never need page access to list', () => {
+  let current = snapshot();
+  const host = createPluginHost({ definitions: BUILTIN_PLUGINS, getSnapshot: () => current,
+    pages: () => { throw Error('unexpected page access'); } });
+  const tabs = () => host.views().map((view) => view.tab);
+  assert.deepEqual(tabs(), ['journals', 'tasks', 'flashcards']);
+  assert.deepEqual(host.actions().map((action) => action.id), ['journal:today']);
+  const tasksOnly = parseSpaceFeatures({ features: { modules: { journal: false, flashcards: false, future: true } } });
+  current = snapshot(tasksOnly);
+  assert.deepEqual(tabs(), ['tasks']);
+  assert.equal(host.viewAvailable('flashcards'), false);
+  assert.equal(host.viewAvailable('home'), true);
+  for (const state of [snapshot(null), { ...snapshot(), readiness: 'failed' as const },
+    { ...snapshot(), space: { id: 'remote', local: false } }]) {
+    current = state;
+    assert.deepEqual(tabs(), []);
+    assert.equal(host.viewAvailable('tasks'), false);
+  }
+  const duplicate = { ...dailyNotesPlugin, id: 'another' };
+  assert.throws(() => createPluginHost({ definitions: [dailyNotesPlugin, duplicate], getSnapshot: () => current,
+    pages: () => { throw Error(); } }), /duplicate built-in view/i);
+});
+
 test('the real sidebar renders contributed commands, Home and Journals instead of a Wiki or Today entry', async () => {
   const { createServer } = await import('vite');
   const { fileURLToPath } = await import('node:url');
@@ -324,13 +348,15 @@ test('the real sidebar renders contributed commands, Home and Journals instead o
   try {
     const { SpacePanel } = await vite.ssrLoadModule('/src/components/layout/SpacePanel.tsx');
     const props = { workspace: { id: 'a', slug: 'a', name: 'A' }, activeTab: 'wiki', pages: [], sources: [],
-      isPersonal: true, modules: ['journal'], onCollapse: () => {} };
+      isPersonal: true, onCollapse: () => {} };
     const withoutContribution = renderToStaticMarkup(React.createElement(SpacePanel, props));
     assert.doesNotMatch(withoutContribution, />Today<|>Wiki<|>Journals</);
     assert.match(withoutContribution, />Home</);
     // Every Space opens on Home; Journals follows it while the module is on.
-    const journals = renderToStaticMarkup(React.createElement(SpacePanel, { ...props, journals: true }));
-    assert.match(journals, />Home<[\s\S]*>Journals</);
+    const host = createPluginHost({ definitions: BUILTIN_PLUGINS, getSnapshot: () => snapshot(),
+      pages: () => { throw Error('unexpected page access'); } });
+    const html = renderToStaticMarkup(React.createElement(SpacePanel, { ...props, pluginViews: host.views() }));
+    assert.match(html, />Home<[\s\S]*>Journals<[\s\S]*>Tasks<[\s\S]*>Flashcards</);
     const contributed = renderToStaticMarkup(React.createElement(SpacePanel, { ...props,
       pluginActions: [{ id: 'example:open', label: 'Example action', icon: 'file' }], onPluginAction: () => {} }));
     assert.match(contributed, />Example action</);

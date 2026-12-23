@@ -8,7 +8,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { PluginSettings, SettingSwitch, settingsInputClass } from '@/plugins/PluginSettings';
 import type { BuiltinPlugin } from '@/plugins/host';
-import { MODULES, type ModuleId, type PersonalPreferences, type SpaceFeatures } from '@/lib/space-features';
+import type { PersonalPreferences, SpaceFeatures } from '@/lib/space-features';
 import { cn } from '@/lib/utils';
 import {
   listApiKeys, createApiKey, revokeApiKey,
@@ -448,10 +448,6 @@ export function SettingsDialog({
     catch (caught) { setSpaceError(caught instanceof Error ? caught.message : String(caught)); }
     finally { setReloading(false); }
   };
-  const setModule = (id: ModuleId, enabled: boolean) => {
-    setDraft((previous) => previous && ({ ...previous, modules: { ...previous.modules, [id]: enabled } }));
-  };
-
   const navItem = (id: Page, label: string) => (
     <button
       key={id}
@@ -500,15 +496,6 @@ export function SettingsDialog({
                 <p className="mb-1 text-meta leading-[1.5] text-text-tertiary">{t('Turning a module off only hides it; your notes stay.')}</p>
                 <div>
                   <PluginSettings plugins={space.plugins} features={draft} preferences={preferences} onFeatures={setDraft} onPreferences={onPreferencesChange} part="toggles" />
-                  {MODULES.filter((module) => !space.plugins.some((plugin) => plugin.id === module.id)).map((module) => (
-                    <SettingSwitch
-                      key={module.id}
-                      label={tl(module.label)}
-                      description={tl(module.description)}
-                      checked={draft.modules[module.id]}
-                      onChange={(enabled) => setModule(module.id, enabled)}
-                    />
-                  ))}
                 </div>
               </section>
               <section className="settings-section">

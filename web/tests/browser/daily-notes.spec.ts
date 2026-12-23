@@ -217,6 +217,31 @@ test('a Space opens on Home with today to write in; Journals holds the earlier d
   await expect(page.getByRole('button', { name: 'Flashcards', exact: true })).toBeVisible();
 });
 
+test('disabling an open plugin view returns Home and keeps the other views available', async ({ page }) => {
+  const state = await desktop(page, { allModules: true });
+  await page.goto(origin + '/personal/Welcome');
+  await expect(page.locator('article')).toContainText('Welcome');
+  for (const label of ['Tasks', 'Flashcards']) {
+    const tab = page.getByRole('button', { name: label, exact: true });
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-current', 'page');
+    await openModulesSettings(page);
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('checkbox', { name: new RegExp('^' + label) }).uncheck();
+    const save = dialog.getByRole('button', { name: 'Save', exact: true });
+    await save.click();
+    await expect(save).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(tab).toHaveCount(0);
+    await expect(homeButton(page)).toHaveAttribute('aria-current', 'page');
+    await expect(journalsButton(page)).toBeVisible();
+  }
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.locator('article')).toContainText('Welcome');
+  expect(state.config().features.modules).toMatchObject({ tasks: false, flashcards: false, journal: true });
+  expect(state.creates).toEqual([]);
+});
+
 test('a deep link opens its page; the root opens Home without writing a note', async ({ page }) => {
   const state = await desktop(page);
   await page.goto(origin + '/personal/Welcome');

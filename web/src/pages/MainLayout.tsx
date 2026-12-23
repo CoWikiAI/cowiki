@@ -113,7 +113,6 @@ import {
   loadPersonalPreferences,
   parseSpaceFeatures,
   savePersonalPreferences,
-  visibleModules,
   saveSpaceFeatures,
   type PersonalPreferences,
   type SpaceFeatures,
@@ -735,13 +734,16 @@ export function MainLayout() {
     }
   };
 
-  // Switch workspace via rail
+  const isLocalSpace = (ws: Workspace | null): ws is Workspace => !!ws && desktop && !!ws.localPath;
+  const pluginState = (ws: Workspace | null): Omit<PluginSnapshot, 'activation'> => ({
+    space: ws ? { id: ws.id, local: isLocalSpace(ws) } : null,
+    readiness: ws && featureLoadErrors[ws.id] ? 'failed' : ws && spaceFeatures[ws.id] ? 'ready' : 'pending',
+    features: ws ? spaceFeatures[ws.id] ?? null : null,
+  });
+
   // Invalidate a pending plugin operation immediately, not after React paints.
   const enterPluginSpace = (ws: Workspace) => {
-    pluginSnapshot.current = { ...pluginSnapshot.current,
-      space: { id: ws.id, local: desktop && !!ws.localPath }, activation: spaceActivation(ws.id),
-      readiness: featureLoadErrors[ws.id] ? 'failed' : spaceFeatures[ws.id] ? 'ready' : 'pending',
-      features: spaceFeatures[ws.id] ?? null };
+    pluginSnapshot.current = { ...pluginState(ws), activation: spaceActivation(ws.id) };
   };
 
   const handleSelectWorkspace = async (ws: Workspace) => {
@@ -936,16 +938,6 @@ export function MainLayout() {
     }
   };
 
-  /** A view whose module was turned off since cannot be shown (it would be a blank page). */
-  const historyViewAvailable = (ws: Workspace, view: HistoryStep) => {
-    const modules = spaceFeatures[ws.id]?.modules;
-    if (!modules) return true;
-    if (view.kind === 'journals') return modules.journal !== false;
-    if (view.kind === 'tasks') return modules.tasks !== false;
-    if (view.kind === 'flashcards') return modules.flashcards !== false;
-    return true;
-  };
-
   // Read the latest viewHistory via ref so stepping after an async flush never
   // acts on a stale pre-await closure.
   const stepHistory = (delta: -1 | 1) => {
@@ -953,7 +945,7 @@ export function MainLayout() {
     // or an Agent Change that was merged or discarded.
     const isUnavailable = (entry: HistoryEntry) => {
       const ws = workspaces.find((workspace) => workspace.slug === entry.workspaceSlug);
-      return !ws || !historyViewAvailable(ws, entry.view) || isClosedAgentEntry(entry);
+      return !ws || !pluginHost.viewAvailable(entry.view.kind, pluginState(ws)) || isClosedAgentEntry(entry);
     };
     const next = stepAvailable(viewHistoryRef.current, delta, isUnavailable);
     const ws = next && workspaces.find((workspace) => workspace.slug === next.entry.workspaceSlug);
@@ -1082,8 +1074,6 @@ export function MainLayout() {
 
   // ── Personal workspace: Space modules, journal, tasks, Obsidian links ──
 
-  const isLocalSpace = (ws: Workspace | null): ws is Workspace => !!ws && desktop && !!ws.localPath;
-
   const readFeatureConfig = useCallback(async (ws: Workspace) => {
     try {
       return await readSpaceConfig(ws.slug);
@@ -1123,9 +1113,6 @@ export function MainLayout() {
 
   const activeFeatures = (activeWorkspace && spaceFeatures[activeWorkspace.id]) || DEFAULT_SPACE_FEATURES;
   const activeFeaturesReady = !!activeWorkspace && !!spaceFeatures[activeWorkspace.id];
-  const activeModules = isLocalSpace(activeWorkspace) && activeFeaturesReady
-    ? visibleModules(activeFeatures).filter((id) => !BUILTIN_PLUGINS.some((plugin) => plugin.id === id))
-    : [];
   const activeFlatPages = useMemo(
     () => flattenPages(activeWorkspace ? (spacePages[activeWorkspace.id] || []) : []),
     [activeWorkspace, spacePages],
@@ -1144,13 +1131,14 @@ export function MainLayout() {
     },
   });
 
+  const activePlugins = pluginState(activeWorkspace);
+  // Settings can also change on reload or become unreadable while a view is open.
+  if (activeWorkspace && activeView && !pluginHost.viewAvailable(activeView.kind, activePlugins)) {
+    setActiveView({ kind: 'home', workspaceSlug: activeWorkspace.slug });
+    setActiveTab('home');
+  }
   useLayoutEffect(() => {
-    pluginSnapshot.current = {
-      space: activeWorkspace ? { id: activeWorkspace.id, local: isLocalSpace(activeWorkspace) } : null,
-      activation: spaceActivation(activeWorkspace?.id ?? null),
-      readiness: activeWorkspace && featureLoadErrors[activeWorkspace.id] ? 'failed' : activeFeaturesReady ? 'ready' : 'pending',
-      features: activeWorkspace ? spaceFeatures[activeWorkspace.id] ?? null : null,
-    };
+    pluginSnapshot.current = { ...activePlugins, activation: spaceActivation(activeWorkspace?.id ?? null) };
     pluginPages.current = (space, action, isCurrent) => {
       const ws = workspaces.find((workspace) => workspace.id === space.id);
       if (!ws) throw new PluginUnavailableError();
@@ -1160,11 +1148,8 @@ export function MainLayout() {
 
   // Listing is pure and uses this render's snapshot; invocation re-resolves the
   // current snapshot in the host rather than trusting a stale sidebar button.
-  const pluginActions = pluginHost.actions({
-    space: activeWorkspace ? { id: activeWorkspace.id, local: isLocalSpace(activeWorkspace) } : null,
-    readiness: activeWorkspace && featureLoadErrors[activeWorkspace.id] ? 'failed' : activeFeaturesReady ? 'ready' : 'pending',
-    features: activeFeaturesReady ? activeFeatures : null,
-  });
+  const pluginActions = pluginHost.actions(activePlugins);
+  const pluginViews = pluginHost.views(activePlugins);
 
   const dispatchPluginAction = async (id: string) => {
     try { await pluginHost.dispatch(id); }
@@ -1375,7 +1360,9 @@ export function MainLayout() {
   const handleTabChange = (tab: NavTab) => {
     if (!activeWorkspace) return;
     const ws = activeWorkspace;
+    const activation = pluginSnapshot.current.activation;
     const apply = () => {
+      if (pluginSnapshot.current.activation !== activation || !pluginHost.viewAvailable(tab)) return;
       pageRequestSeq.current += 1;
       sourceRequestSeq.current += 1;
       setEditingPage(false);
@@ -1742,7 +1729,7 @@ export function MainLayout() {
   // stream of days. A shared Space (a team Space, or a local Space published
   // to Cloud) also lists your unsent draft among the changes to review.
   const activeLocal = isLocalSpace(activeWorkspace);
-  const journalsAvailable = pluginActions.some((action) => action.id === 'journal:today');
+  const journalsAvailable = pluginViews.some((view) => view.tab === 'journals');
   const sharedSpace = !personal
     || (!!activeCloudState && activeCloudState !== 'unlinked' && activeCloudState !== 'unavailable');
   const onStartPage = activeView === null || activeView.kind === 'home';
@@ -1784,8 +1771,8 @@ export function MainLayout() {
   const todayKey = useTodayKey();
   const todayDate = useMemo(() => fromDateKey(todayKey) ?? new Date(), [todayKey]);
   const [homeCounts, setHomeCounts] = useState<HomeCounts & { spaceSlug: string } | null>(null);
-  const countTasks = activeFeaturesReady && activeFeatures.modules.tasks;
-  const countCards = activeFeaturesReady && activeFeatures.modules.flashcards;
+  const countTasks = pluginViews.some((view) => view.tab === 'tasks');
+  const countCards = pluginViews.some((view) => view.tab === 'flashcards');
   const journalConfig = activeFeatures.journal;
   useEffect(() => {
     if (!showOverview || !activeLocal || !journalSpaceSlug || !activeFeaturesReady) return;
@@ -1800,8 +1787,8 @@ export function MainLayout() {
     ? openAgentChanges.length + (sharedSpace && activeWorkingDiffs.length > 0 ? 1 : 0)
     : reviewCount);
   const homeNeeds: HomeNeed[] = [
-    { id: 'tasks', count: counts?.tasks ?? 0, label: counts?.tasks === 1 ? 'task due' : 'tasks due', onOpen: () => handleTabChange('tasks') },
-    { id: 'cards', count: counts?.cards ?? 0, label: counts?.cards === 1 ? 'card to review' : 'cards to review', onOpen: () => handleTabChange('flashcards') },
+    { id: 'tasks', count: countTasks ? counts?.tasks ?? 0 : 0, label: counts?.tasks === 1 ? 'task due' : 'tasks due', onOpen: () => handleTabChange('tasks') },
+    { id: 'cards', count: countCards ? counts?.cards ?? 0 : 0, label: counts?.cards === 1 ? 'card to review' : 'cards to review', onOpen: () => handleTabChange('flashcards') },
     { id: 'reviews', count: changesToReview, label: changesToReview === 1 ? 'change to review' : 'changes to review', onOpen: () => handleTabChange('reviews') },
     // Broken links have no sidebar entry: they show here only when there are some.
     { id: 'links', count: counts?.links ?? 0, label: counts?.links === 1 ? 'broken link' : 'broken links', onOpen: () => handleTabChange('links') },
@@ -1944,11 +1931,10 @@ export function MainLayout() {
                 onDeletePath={(path, isFolder, title) => setPathOp({ kind: 'delete', path, isFolder, title })}
                 onShowIngest={() => setShowIngest(true)}
                 onSettings={() => openSettings(isLocalSpace(activeWorkspace) ? 'space' : 'app')}
-                modules={activeModules}
-                // The journal's own entry is Journals (the start page), not a command.
+                pluginViews={pluginViews}
+                // Journals already provides a sidebar entry for Daily Notes.
                 pluginActions={pluginActions.filter((action) => action.id !== 'journal:today')}
                 onPluginAction={(id) => { void dispatchPluginAction(id); }}
-                journals={journalsAvailable}
                 onRenameSpace={
                   activeWorkspace && ((desktop && !!activeWorkspace.localPath) || (!desktop && isOwner && !personal))
                     ? () => {

@@ -6,20 +6,6 @@ import { DEFAULT_JOURNAL_CONFIG, type JournalConfig } from './journal.ts';
  */
 export type ModuleId = 'journal' | 'tasks' | 'flashcards';
 
-/** Modules not yet migrated to built-in contributions. */
-export const MODULES: Array<{ id: Exclude<ModuleId, 'journal'>; label: string; description: string }> = [
-  {
-    id: 'tasks',
-    label: 'Tasks',
-    description: 'Checkboxes from every page, sorted by day.',
-  },
-  {
-    id: 'flashcards',
-    label: 'Flashcards',
-    description: 'List items tagged #card, reviewed like Anki. Progress stays on this device.',
-  },
-];
-
 /**
  * Space content settings. They live in the Space (`.cowiki/space.json`) so a
  * whole team shares the journal location and which modules exist.
@@ -171,10 +157,4 @@ export function loadPersonalPreferences(storage: PreferenceStorage): PersonalPre
 
 export function savePersonalPreferences(storage: PreferenceStorage, preferences: PersonalPreferences): void {
   storage.setItem(PERSONAL_PREFERENCES_KEY, JSON.stringify(preferences));
-}
-
-/** Modules turned on in this Space. */
-export function visibleModules(features: SpaceFeatures): ModuleId[] {
-  const ids: ModuleId[] = ['journal', ...MODULES.map((module) => module.id)];
-  return ids.filter((id) => features.modules[id]);
 }

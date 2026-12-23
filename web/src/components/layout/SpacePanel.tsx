@@ -3,7 +3,7 @@ import {
   ChevronRight, FileText, Folder,
   MoreHorizontal, Plus, FolderPlus, Settings, House, GitPullRequest, Users, History,
   FileCode, Pencil, Trash2, Search,
-  PanelLeft, CalendarDays, CheckSquare, Layers,
+  PanelLeft, CalendarDays,
 } from 'lucide-react';
 import type { Workspace, PageMeta, SourceItem } from '../../api';
 import { SearchModal } from '../SearchModal';
@@ -15,12 +15,11 @@ import { modifierKey } from '@/lib/platform';
 import { conceptIdFromPath, visiblePageTree } from '@/lib/okf-pages';
 import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/I18nContext';
-import type { ModuleId } from '@/lib/space-features';
-import type { PluginAction } from '@/plugins/host';
+import type { PluginAction, PluginView } from '@/plugins/host';
 import { spaceAvatarGlyph } from '@/lib/space-avatar';
 
 /** 'home' is the Space's start page; 'wiki' means a page or Source is open. */
-export type NavTab = 'home' | 'journals' | 'wiki' | 'tasks' | 'flashcards' | 'reviews' | 'members' | 'history' | 'links' | `plugin:${string}`;
+export type NavTab = 'home' | 'wiki' | PluginView['tab'] | 'reviews' | 'members' | 'history' | 'links' | `plugin:${string}`;
 
 interface SpacePanelProps {
   workspace: Workspace | null;
@@ -53,12 +52,9 @@ interface SpacePanelProps {
   /** Cloud main uses the same panel and tree without local mutation controls. */
   readOnly?: boolean;
   showHistory?: boolean;
-  /** Optional modules this person sees in the Space (journal, tasks). */
-  modules?: ModuleId[];
+  pluginViews?: PluginView[];
   pluginActions?: PluginAction[];
   onPluginAction?: (id: string) => void;
-  /** The Journal module is on: Journals (the stream of days) follows Home. */
-  journals?: boolean;
 }
 
 export function SpacePanel({
@@ -82,7 +78,7 @@ export function SpacePanel({
   onDeletePath,
   onShowIngest,
   onSettings,
-  modules = [],
+  pluginViews = [],
   pluginActions = [],
   onPluginAction,
   onRenameSpace,
@@ -91,7 +87,6 @@ export function SpacePanel({
   onCollapse,
   readOnly = false,
   showHistory = true,
-  journals = false,
 }: SpacePanelProps) {
   const { t, tl } = useI18n();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -125,11 +120,9 @@ export function SpacePanel({
 
   const navItems: { tab: NavTab; icon: React.ReactNode; label: string; badge?: number; hide?: boolean; action?: string }[] = [
     { tab: 'home', icon: <House size={16} />, label: 'Home' },
-    { tab: 'journals', icon: <CalendarDays size={16} />, label: 'Journals', hide: !journals },
+    ...pluginViews.map(({ tab, icon: Icon, label }) => ({ tab, icon: <Icon size={16} />, label })),
     ...pluginActions.map((action) => ({ tab: `plugin:${action.id}` as const, action: action.id,
       icon: action.icon === 'calendar' ? <CalendarDays size={16} /> : <FileText size={16} />, label: action.label })),
-    { tab: 'tasks', icon: <CheckSquare size={16} />, label: 'Tasks', hide: !modules.includes('tasks') },
-    { tab: 'flashcards', icon: <Layers size={16} />, label: 'Flashcards', hide: !modules.includes('flashcards') },
     { tab: 'reviews', icon: <GitPullRequest size={16} />, label: 'Reviews', badge: reviewCount || undefined, hide: !showReviews },
     { tab: 'members', icon: <Users size={16} />, label: 'Members & roles', hide: isPersonal },
     { tab: 'history', icon: <History size={16} />, label: 'History', hide: !showHistory },
