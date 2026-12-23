@@ -98,6 +98,8 @@ export const ZH_CN = {
   'Rename': '重命名',
   'Delete': '删除',
   'Delete folder': '删除文件夹',
+  'Create copy': '创建副本',
+  'Copy path': '复制路径',
   'Sign in': '登录',
   'Sign out': '退出登录',
   'Sign up / Sign in': '注册 / 登录',

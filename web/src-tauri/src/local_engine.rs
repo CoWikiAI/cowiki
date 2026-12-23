@@ -1517,6 +1517,39 @@ impl LocalEngine {
         self.rebuild_search_index(space_slug)
     }
 
+    /// Copy a page or folder beside the original. Returns the new bundle-relative path.
+    pub fn duplicate_path(&self, space_slug: &str, value: &str) -> Result<String, String> {
+        let space = self.find_space(space_slug)?;
+        okf::ensure_supported_for_write(&space.local_path)?;
+        let from = ui_path(&space.local_path, value)?;
+        ensure_inside(&space.local_path, &from)?;
+        if from == space.local_path {
+            return Err("cannot copy the Space root".to_string());
+        }
+        if !from.exists() {
+            return Err("the item to copy no longer exists".to_string());
+        }
+        if from.is_file() && matches!(file_name_str(&from), "index.md" | "log.md") {
+            return Err("index.md and log.md are reserved by OKF".to_string());
+        }
+        let to = unique_copy_destination(&from)?;
+        ensure_inside(&space.local_path, &to)?;
+        let copied = copy_tree(&from, &to).and_then(|()| {
+            if to.is_file() {
+                retitle_renamed_page(&from, &to)
+            } else {
+                retitle_copied_folder(&to, file_name_str(&from), file_name_str(&to))
+            }
+        });
+        if let Err(error) = copied {
+            let _ = remove_copied_path(&to);
+            return Err(error);
+        }
+        okf::refresh_progressive_indexes(&space.local_path)?;
+        self.rebuild_search_index(space_slug)?;
+        Ok(bundle_relative(&space.local_path, &to))
+    }
+
     pub fn list_pages(&self, space_slug: &str) -> Result<Vec<PageMeta>, String> {
         let space = self.find_space(space_slug)?;
         read_page_tree(&space.local_path, &space.local_path)
@@ -3211,6 +3244,103 @@ fn ensure_inside(root: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
+fn bundle_relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn unique_copy_destination(from: &Path) -> Result<PathBuf, String> {
+    let parent = from
+        .parent()
+        .ok_or_else(|| "cannot copy this item".to_string())?;
+    let file_name = from
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "invalid local content path".to_string())?;
+    let (stem, extension) = if from.is_dir() {
+        (file_name.to_string(), String::new())
+    } else {
+        match file_name.rsplit_once('.') {
+            Some((stem, extension)) if !stem.is_empty() => {
+                (stem.to_string(), format!(".{extension}"))
+            }
+            _ => (file_name.to_string(), String::new()),
+        }
+    };
+    for n in 1..=1000 {
+        let name = if n == 1 {
+            format!("{stem} copy{extension}")
+        } else {
+            format!("{stem} copy {n}{extension}")
+        };
+        let candidate = parent.join(name);
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err("cannot find an unused copy name".to_string())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    let metadata = std::fs::symlink_metadata(from).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink() {
+        return Err("symbolic links are not allowed inside a Space".to_string());
+    }
+    if metadata.is_dir() {
+        std::fs::create_dir(to).map_err(|error| format!("cannot create copy: {error}"))?;
+        for entry in std::fs::read_dir(from).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else if metadata.is_file() {
+        std::fs::copy(from, to).map_err(|error| format!("cannot copy file: {error}"))?;
+        Ok(())
+    } else {
+        Err("cannot copy this item".to_string())
+    }
+}
+
+fn remove_copied_path(path: &Path) -> Result<(), String> {
+    if path.is_dir() {
+        std::fs::remove_dir_all(path).map_err(|error| error.to_string())
+    } else if path.exists() {
+        std::fs::remove_file(path).map_err(|error| error.to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn retitle_copied_folder(folder: &Path, old_name: &str, new_name: &str) -> Result<(), String> {
+    let index = folder.join("index.md");
+    if !index.is_file() {
+        return Ok(());
+    }
+    let body = std::fs::read_to_string(&index).map_err(|error| error.to_string())?;
+    if body == okf::folder_index(old_name) {
+        std::fs::write(&index, okf::folder_index(new_name)).map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+    let old_heading = format!("# {old_name}\n");
+    if let Some(rest) = body.strip_prefix(&old_heading) {
+        std::fs::write(&index, format!("# {new_name}\n{rest}"))
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+    retitle_frontmatter(&index, old_name, new_name)
+}
+
+/// The file name as UTF-8, or `""` when it has none or is not valid UTF-8.
+fn file_name_str(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+}
+
 fn safe_component<'a>(value: &'a str, label: &str) -> Result<&'a str, String> {
     let trimmed = value.trim();
     if trimmed.is_empty()
@@ -3618,6 +3748,54 @@ fn item_name(path: &Path) -> String {
     } else {
         file_name
     }
+}
+
+/// A page's `title` property usually mirrors its file name (Obsidian has no
+/// separate title; imports and new pages copy the name). When it still does,
+/// renaming the file renames the title too, so the tree shows the new name.
+fn retitle_renamed_page(from: &Path, to: &Path) -> Result<(), String> {
+    let stem = |path: &Path| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string()
+    };
+    let (old_name, new_name) = (stem(from), stem(to));
+    if old_name == new_name {
+        return Ok(());
+    }
+    retitle_frontmatter(to, &old_name, &new_name)
+}
+
+/// Rewrite a frontmatter `title:` that still equals `old_name` to `new_name`.
+/// Files without frontmatter, or with a custom title, are left untouched.
+fn retitle_frontmatter(file: &Path, old_name: &str, new_name: &str) -> Result<(), String> {
+    let Ok(body) = std::fs::read_to_string(file) else {
+        return Ok(());
+    };
+    let Some(rest) = body.strip_prefix("---\n") else {
+        return Ok(());
+    };
+    let Some(end) = rest.find("\n---") else {
+        return Ok(());
+    };
+    let mut changed = false;
+    let frontmatter = rest[..end]
+        .lines()
+        .map(|line| match line.strip_prefix("title:") {
+            Some(value) if value.trim().trim_matches(['"', '\'']) == old_name => {
+                changed = true;
+                format!("title: {}", yaml_string(new_name))
+            }
+            _ => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !changed {
+        return Ok(());
+    }
+    let updated = format!("---\n{frontmatter}{}", &rest[end..]);
+    std::fs::write(file, updated).map_err(|error| error.to_string())
 }
 
 /// After a rename, keep the sidebar title in sync with the name the user typed.
@@ -5105,6 +5283,43 @@ mod tests {
             .rename_path(&space.slug, "journal", "Wiki")
             .expect_err("rename onto an existing folder must fail");
         assert!(error.contains("already exists"), "{error}");
+    }
+
+    #[test]
+    fn duplicating_a_page_or_folder_creates_a_sibling_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+
+        engine.create_folder(&space.slug, "Projects", None).unwrap();
+        std::fs::write(
+            folder.join("Projects/brief.md"),
+            "---\ntitle: brief\ntype: Note\n---\n\n# Brief\n",
+        )
+        .unwrap();
+
+        let page_copy = engine
+            .duplicate_path(&space.slug, "Projects/brief.md")
+            .unwrap();
+        assert_eq!(page_copy, "Projects/brief copy.md");
+        assert!(folder.join("Projects/brief.md").is_file());
+        let copied = std::fs::read_to_string(folder.join("Projects/brief copy.md")).unwrap();
+        assert!(copied.contains("title: \"brief copy\""));
+        assert!(copied.contains("# Brief"));
+        let second = engine
+            .duplicate_path(&space.slug, "Projects/brief.md")
+            .unwrap();
+        assert_eq!(second, "Projects/brief copy 2.md");
+
+        let folder_copy = engine.duplicate_path(&space.slug, "Projects").unwrap();
+        assert_eq!(folder_copy, "Projects copy");
+        assert!(folder.join("Projects copy/brief.md").is_file());
+        let copied_index = std::fs::read_to_string(folder.join("Projects copy/index.md")).unwrap();
+        assert!(copied_index.starts_with("# Projects copy\n"));
+        assert!(engine.duplicate_path(&space.slug, "../outside").is_err());
+        assert!(engine.duplicate_path(&space.slug, "index.md").is_err());
     }
 
     #[test]

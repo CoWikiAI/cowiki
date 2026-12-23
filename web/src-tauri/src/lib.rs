@@ -396,6 +396,16 @@ fn local_delete_path(
 }
 
 #[tauri::command]
+fn local_duplicate_path(
+    engine: State<'_, LocalEngine>,
+    space_slug: String,
+    path: String,
+) -> Result<String, String> {
+    let _mutation = engine.lock_mutations()?;
+    engine.duplicate_path(&space_slug, &path)
+}
+
+#[tauri::command]
 fn local_search(
     engine: State<'_, LocalEngine>,
     space_slug: String,
@@ -774,6 +784,7 @@ pub fn run() {
             local_ingest_files,
             local_rename_path,
             local_delete_path,
+            local_duplicate_path,
             local_search,
             local_hybrid_search,
             local_list_broken_links,

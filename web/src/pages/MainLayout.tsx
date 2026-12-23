@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useEffectEvent, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useEffectEvent, useCallback, useMemo, useRef, type MouseEvent as ReactMouseEvent } from 'react';
 import { isSubmitEnter } from '@/lib/ime';
 import { modifierKey } from '@/lib/platform';
 import { useNavigate, useLocation, useNavigationType } from 'react-router-dom';
@@ -20,7 +20,7 @@ import {
   listWorkspaces, listPages, getPage, createWorkspace, writePage, createFolder,
   renameWorkspace,
   deleteWorkspace,
-  listSources, getSource, listReviews, renamePath, deletePath,
+  listSources, getSource, listReviews, renamePath, deletePath, duplicatePath,
   getLocalWorkingDiff, listLocalAgentChanges,
   type Workspace, type PageMeta, type PageFull, type SourceItem, type SourceContent,
   type AgentChange, type FileDiff,
@@ -89,6 +89,8 @@ import {
   loadSidebarLayout,
   saveSidebarLayout,
 } from '@/lib/sidebar-layout';
+import { canMovePath, isWithinPath, moveDestination } from '@/lib/sidebar-tree';
+import { suppressTextSelection } from '@/lib/text-selection';
 import {
   loadClientSettings,
   saveClientSettings,
@@ -200,6 +202,24 @@ function mergePageTrees(main: PageMeta[], draft: PageMeta[]): PageMeta[] {
   return merged;
 }
 
+/**
+ * Mousedown on a resize handle would otherwise start a text selection before
+ * the resize effect locks selection, and that selection then follows the
+ * pointer across both columns. The handle stays reachable with Tab for
+ * arrow-key resizing; do not focus it here, since a programmatic focus shows
+ * the keyboard focus ring after a mouse drag.
+ */
+function preventResizeSelection(event: ReactMouseEvent<HTMLElement>) {
+  event.preventDefault();
+}
+
+/** Success notice after a rename or move, mentioning pages whose links were rewritten. */
+function pathChangeNotice(action: 'Renamed' | 'Moved', updatedLinks: number | void): string {
+  return updatedLinks
+    ? `${action} in your draft and updated links in ${updatedLinks} ${updatedLinks === 1 ? 'page' : 'pages'}.`
+    : `${action} in your draft.`;
+}
+
 export function MainLayout() {
   const { t, locale } = useI18n();
   const [auth, setAuth] = useState(() => getCurrentAuth());
@@ -217,6 +237,8 @@ export function MainLayout() {
   const [activeWorkspace, setActiveWorkspace] = useState<Workspace | null>(null);
   const articleRef = useRef<HTMLElement>(null);
   const pageEditorRef = useRef<PageEditorHandle>(null);
+  const suppressExternalPageWatch = useRef(false);
+  const externalPageWatchGeneration = useRef(0);
   const journalFlushes = useRef(new Set<() => Promise<boolean>>());
   const registerJournalFlush = useCallback((flush: () => Promise<boolean>) => {
     journalFlushes.current.add(flush);
@@ -311,10 +333,7 @@ export function MainLayout() {
   useEffect(() => {
     if (!resizingSidebar) return;
 
-    const previousCursor = document.body.style.cursor;
-    const previousUserSelect = document.body.style.userSelect;
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
+    const restoreSelection = suppressTextSelection('col-resize');
 
     const onPointerMove = (event: PointerEvent) => {
       const delta = event.clientX - sidebarResizeStart.current.pointerX;
@@ -332,8 +351,7 @@ export function MainLayout() {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', stopResize);
       window.removeEventListener('pointercancel', stopResize);
-      document.body.style.cursor = previousCursor;
-      document.body.style.userSelect = previousUserSelect;
+      restoreSelection();
     };
   }, [resizingSidebar]);
 
@@ -363,10 +381,7 @@ export function MainLayout() {
 
   useEffect(() => {
     if (!resizingAgentPanel) return;
-    const previousCursor = document.body.style.cursor;
-    const previousUserSelect = document.body.style.userSelect;
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
+    const restoreSelection = suppressTextSelection('col-resize');
     const onPointerMove = (event: PointerEvent) => {
       const delta = agentResizeStart.current.pointerX - event.clientX;
       setAgentPanelWidth(Math.max(320, Math.min(720, agentResizeStart.current.width + delta)));
@@ -379,8 +394,7 @@ export function MainLayout() {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', stopResize);
       window.removeEventListener('pointercancel', stopResize);
-      document.body.style.cursor = previousCursor;
-      document.body.style.userSelect = previousUserSelect;
+      restoreSelection();
     };
   }, [resizingAgentPanel]);
 
@@ -1578,6 +1592,8 @@ export function MainLayout() {
       ? { members: spacePeople.members, currentUserHandle: spacePeople.me }
       : null
   ), [spacePeople.linked, spacePeople.me, spacePeople.members]);
+  // Bundle-relative path of the open page, so tree mutations can follow or drop it.
+  const openPagePath = activeView?.kind === 'page' ? activeView.path || conceptPath(activeView.slug) : null;
 
   // Execute a pending rename/delete from the tree menus.
   const handlePathOp = async () => {
@@ -1603,12 +1619,7 @@ export function MainLayout() {
         if (renamedTo !== pathOp.path) {
           setViewHistory((history) => movePath(history, ws.slug, pathOp.path, renamedTo));
         }
-        setMessage({
-          text: updatedLinks
-            ? `Renamed in your draft and updated links in ${updatedLinks} ${updatedLinks === 1 ? 'page' : 'pages'}.`
-            : 'Renamed in your draft.',
-          type: 'success',
-        });
+        setMessage({ text: pathChangeNotice('Renamed', updatedLinks), type: 'success' });
       } else {
         await deletePath(ws.slug, userBranch, pathOp.path);
         setViewHistory((history) => forgetPath(history, ws.slug, pathOp.path));
@@ -1616,16 +1627,60 @@ export function MainLayout() {
       }
       setPathOp(null);
       // If the open page lived under the changed path, drop the stale view.
-      if (activeView?.kind === 'page' && (pathOp.kind === 'delete' || renamedTo !== pathOp.path)) {
-        const viewPath = activeView.path || conceptPath(activeView.slug);
-        if (viewPath === pathOp.path || viewPath.startsWith(pathOp.path + '/')) {
-          setActiveView(null);
-          navigate(`/`, { replace: true });
-        }
+      if (openPagePath !== null && (pathOp.kind === 'delete' || renamedTo !== pathOp.path) && isWithinPath(openPagePath, pathOp.path)) {
+        setActiveView(null);
+        navigate(`/`, { replace: true });
       }
       loadSpacePages(ws);
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : String(e), type: 'error' });
+    }
+  };
+
+  const handleDuplicatePath = async (path: string) => {
+    if (!activeWorkspace) return;
+    const ws = activeWorkspace;
+    try {
+      await duplicatePath(ws.slug, path);
+      setMessage({ text: 'Created a copy in your draft.', type: 'success' });
+      loadSpacePages(ws);
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : 'Could not create a copy', type: 'error' });
+    }
+  };
+
+  const handleCopyPath = async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path);
+      setMessage({ text: 'Copied path.', type: 'success' });
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : 'Could not copy the path', type: 'error' });
+    }
+  };
+
+  const handleMovePath = async (from: string, targetFolder: string) => {
+    if (!activeWorkspace || !canMovePath(from, targetFolder)) return;
+    const ws = activeWorkspace;
+    const to = moveDestination(from, targetFolder);
+    const movesOpenPage = openPagePath !== null && isWithinPath(openPagePath, from);
+    if (movesOpenPage) suppressExternalPageWatch.current = true;
+    try {
+      if (editingPage && movesOpenPage) {
+        if (!(await flushBeforeLeave())) return;
+      }
+      if (movesOpenPage) externalPageWatchGeneration.current += 1;
+      const updatedLinks = await renamePath(ws.slug, userBranch, from, to);
+      setViewHistory((history) => movePath(history, ws.slug, from, to));
+      setMessage({ text: pathChangeNotice('Moved', updatedLinks), type: 'success' });
+      if (movesOpenPage) {
+        const next = `${to}${openPagePath.slice(from.length)}`;
+        void selectPage(ws, conceptIdFromPath(next), next);
+      }
+      loadSpacePages(ws);
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : 'Could not move the item', type: 'error' });
+    } finally {
+      if (movesOpenPage) suppressExternalPageWatch.current = false;
     }
   };
 
@@ -1676,12 +1731,19 @@ export function MainLayout() {
     if (!desktop || !editingPage || !activeWorkspace || !editingPageSlug) return;
     const workspace = activeWorkspace;
     const slug = editingPageSlug;
+    const generation = externalPageWatchGeneration.current;
     let checking = false;
+    let active = true;
     const timer = window.setInterval(() => {
       if (checking) return;
       checking = true;
       getPage(slug, userBranch, workspace.slug, 'wiki')
         .then((latest) => {
+          if (
+            !active
+            || suppressExternalPageWatch.current
+            || generation !== externalPageWatchGeneration.current
+          ) return;
           if (latest.body === persistedPageBody.current) return;
           const outcome = pageEditorRef.current?.applyExternalFile(latest.body);
           if (outcome === 'applied') {
@@ -1695,13 +1757,21 @@ export function MainLayout() {
           }
         })
         .catch((error) => {
+          if (
+            !active
+            || suppressExternalPageWatch.current
+            || generation !== externalPageWatchGeneration.current
+          ) return;
           if (!isMissingLocalPageError(error)) return;
           const outcome = pageEditorRef.current?.applyExternalDeletion();
           if (outcome === 'conflict') externalConflictNotified.current = true;
         })
         .finally(() => { checking = false; });
     }, 1000);
-    return () => window.clearInterval(timer);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [activeWorkspace, desktop, editingPage, editingPagePath, editingPageSlug, userBranch]);
 
   // Full Concept IDs prevent ambiguous [[overview]] suggestions when two
@@ -1948,6 +2018,9 @@ export function MainLayout() {
                 onAddFolderInFolder={(parentPath) => { if (activeWorkspace) { setShowNewFolder(activeWorkspace); setNewName(''); setNewFolderParent(parentPath); } }}
                 onRenamePath={(path, isFolder, title) => setPathOp({ kind: 'rename', path, isFolder, title, value: title })}
                 onDeletePath={(path, isFolder, title) => setPathOp({ kind: 'delete', path, isFolder, title })}
+                onDuplicatePath={(path) => { void handleDuplicatePath(path); }}
+                onCopyPath={(path) => { void handleCopyPath(path); }}
+                onMovePath={(from, targetFolder) => { void handleMovePath(from, targetFolder); }}
                 onShowIngest={() => setShowIngest(true)}
                 onSettings={() => openSettings(isLocalSpace(activeWorkspace) ? 'space' : 'app')}
                 pluginViews={pluginViews}
@@ -1983,6 +2056,7 @@ export function MainLayout() {
                   sidebarResizeStart.current = { pointerX: event.clientX, width: sidebarLayout.width };
                   setResizingSidebar(true);
                 }}
+                onMouseDown={preventResizeSelection}
                 onKeyDown={(event) => {
                   const step = event.shiftKey ? 40 : 12;
                   if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
@@ -2500,6 +2574,7 @@ export function MainLayout() {
                   agentResizeStart.current = { pointerX: event.clientX, width: agentPanelWidth };
                   setResizingAgentPanel(true);
                 }}
+                onMouseDown={preventResizeSelection}
                 onKeyDown={(event) => {
                   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
                   event.preventDefault();
