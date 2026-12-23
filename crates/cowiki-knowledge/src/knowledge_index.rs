@@ -2128,7 +2128,7 @@ pub fn hybrid_search_with_scorer(
     let min_marginal_cutoff = top_ref_score * 0.20;
     let mut remaining = unified_pool;
     let mut packed: Vec<HybridEvidenceItem> = Vec::new();
-    let mut seen_hashes: HashSet<String> = HashSet::new();
+    let mut seen_scopes: HashMap<&str, HashSet<&str>> = HashMap::new();
     let mut page_counts: HashMap<String, usize> = HashMap::new();
     let mut tokens_used = 0usize;
     let mut any_disk_stale = false;
@@ -2136,7 +2136,7 @@ pub fn hybrid_search_with_scorer(
 
     while !remaining.is_empty() && tokens_used < token_budget {
         let mut best_idx: Option<usize> = None;
-        let mut best_marginal = f64::NEG_INFINITY;
+        let mut best_priority = (false, f64::NEG_INFINITY);
         for (idx, candidate) in remaining.iter().enumerate() {
             let Some(unit) = units_by_id.get(&candidate.unit_id) else {
                 continue;
@@ -2149,7 +2149,8 @@ pub fn hybrid_search_with_scorer(
             if use_governance && exclude_retired && unit.status.eq_ignore_ascii_case("retired") {
                 continue;
             }
-            if seen_hashes.contains(&unit.content_sha256) {
+            let scopes = seen_scopes.get(unit.content_sha256.as_str());
+            if scopes.is_some_and(|s| s.contains(unit.scope.as_str())) {
                 continue;
             }
             if tokens_used + unit.token_count > token_budget {
@@ -2166,8 +2167,11 @@ pub fn hybrid_search_with_scorer(
             if packed.len() >= 2 && marginal < min_marginal_cutoff {
                 continue;
             }
-            if marginal > best_marginal {
-                best_marginal = marginal;
+            // Keep distinct passages first. A copy in another scope can
+            // supply a relevant citation if the remaining budget allows it.
+            let priority = (scopes.is_none(), marginal);
+            if priority > best_priority {
+                best_priority = priority;
                 best_idx = Some(idx);
             }
         }
@@ -2178,7 +2182,10 @@ pub fn hybrid_search_with_scorer(
         let Some(unit) = units_by_id.get(&chosen.unit_id) else {
             continue;
         };
-        seen_hashes.insert(unit.content_sha256.clone());
+        seen_scopes
+            .entry(&unit.content_sha256)
+            .or_default()
+            .insert(&unit.scope);
         *page_counts.entry(unit.page_path.clone()).or_insert(0) += 1;
         tokens_used += unit.token_count;
         let is_stale = unit

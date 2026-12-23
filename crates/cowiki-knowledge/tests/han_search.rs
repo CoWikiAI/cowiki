@@ -305,3 +305,40 @@ fn excluded_exact_matches_do_not_hide_an_eligible_chinese_answer() {
         );
     }
 }
+
+#[test]
+fn identical_passages_in_other_scopes_do_not_displace_distinct_evidence() {
+    let policy = |scope: &str, days: u8| {
+        format!("---\ntype: Policy\nscope: {scope}\n---\n\n# 售后\n\n退款期限：{days} 天\n\n申请退款时请提供订单号和原始支付凭证。")
+    };
+    let (dir, db) = fixture(&[
+        ("store.md", &policy("store", 7)),
+        ("online.md", &policy("online", 7)),
+        ("online-copy.md", &policy("online", 7)),
+        ("proposal.md", &policy("online", 14)),
+    ]);
+    let search = |budget, scope: Option<&str>| {
+        let options = HybridSearchOptions {
+            token_budget: budget,
+            scope_filter: scope.map(str::to_owned),
+            ..Default::default()
+        };
+        hybrid_search(&db, "s", dir.path(), "退款期限", &options)
+            .unwrap()
+            .evidence
+    };
+
+    // Only two passages fit. Both values must survive even if the copies rank first.
+    let tight = search(Some(64), None);
+    assert_eq!(tight.len(), 2);
+    assert_ne!(tight[0].snippet_sha256, tight[1].snippet_sha256);
+
+    let all = search(None, None);
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().any(|item| item.page_path == "store.md"));
+    assert_eq!(all[..2], tight);
+
+    let online = search(None, Some("online"));
+    assert_eq!(online.len(), 2);
+    assert!(online.iter().all(|item| item.page_path != "store.md"));
+}
