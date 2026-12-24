@@ -399,6 +399,14 @@ export function AgentPanel({
       model,
       fullAccess: useFullAccess,
     });
+    // The acknowledgment belongs to the session just created. Consume it as
+    // soon as creation succeeds so every new-session entry starts from
+    // Standard + New Agent Change; existing sessions keep their own
+    // snapshot.fullAccess marker. A later new session must confirm again.
+    setFullAccess(false);
+    setPendingLiveAfterFullAccess(false);
+    setFullAccessDialogOpen(false);
+    if (agentIsIsolated(agent)) setDraftMode('background');
     setSelectedId(snapshot.sessionId);
     setComposingNew(false);
     setShowHistory(false);
@@ -510,9 +518,13 @@ export function AgentPanel({
   };
 
   const newSession = (mode: AgentMode) => {
-    // Isolation-required Agents stay in an Agent Change unless high-risk full
-    // access was explicitly enabled for this draft.
-    setDraftMode(agentIsIsolated(draftAgent) && !fullAccess ? 'background' : mode);
+    // Every new-session entry starts in Standard + New Agent Change for
+    // isolation-required Agents; high-risk full access is never carried over
+    // from a previous session or an unused draft confirmation.
+    setFullAccess(false);
+    setPendingLiveAfterFullAccess(false);
+    setFullAccessDialogOpen(false);
+    setDraftMode(agentIsIsolated(draftAgent) ? 'background' : mode);
     setSelectedId(null);
     setComposingNew(true);
     setShowHistory(false);
@@ -580,7 +592,7 @@ export function AgentPanel({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-60">
-            {(!agentIsIsolated(draftAgent) || fullAccess) && (
+            {!agentIsIsolated(draftAgent) && (
               <DropdownMenuItem onSelect={() => newSession('live')}><Bot /> {t('New session in Current Draft')}</DropdownMenuItem>
             )}
             <DropdownMenuItem onSelect={() => newSession('background')}><GitBranch /> {t('New Agent Change')}</DropdownMenuItem>

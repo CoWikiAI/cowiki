@@ -99,10 +99,14 @@ Standard), read the blocking risk dialog and tick its acknowledgment before
   local commands, network access, no per-action approvals for CoWiki to
   intercept, direct Draft edits, possibly irreversible effects, and that the
   choice is for this session only.
-- The choice is stored on that session for audit/resume. New sessions start in
-  Standard and require confirmation again; backend Live DSH sessions are
-  rejected unless the explicit `fullAccess` flag is present (and the flag is
-  rejected for Agents other than DeepSeek Harness).
+- The choice is stored on that session for audit/resume. Creating the session
+  consumes the draft confirmation immediately: every New session entry (the
+  header `+`, the menu, or opening an Agent Change request) returns the new
+  form to Standard + New Agent Change, even when DeepSeek Harness is already
+  the default Agent. The existing session keeps its own `fullAccess` marker
+  (and warning/badge); a later session must be confirmed again. Backend Live
+  DSH sessions are rejected unless the explicit `fullAccess` flag is present
+  (and the flag is rejected for Agents other than DeepSeek Harness).
 - Closing full access returns to Standard and moves a live Draft draft back to
   New Agent Change.
 

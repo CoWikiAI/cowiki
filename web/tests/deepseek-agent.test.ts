@@ -39,7 +39,7 @@ test('DeepSeek Harness is confined to an isolated Agent Change in the sidebar an
   assert.match(panel, /useState<AgentMode>\(\(\) => \(\s*agentIsIsolated\(defaultAgent\) \? 'background' : 'live',?\s*\)\)/);
   assert.match(panel, /agentIsIsolated\(agent\) && !useFullAccess \? 'background' : mode/);
   assert.match(panel, /if \(agentIsIsolated\(next\)\) setDraftMode\('background'\)/);
-  assert.match(panel, /agentIsIsolated\(draftAgent\) && !fullAccess \? 'background' : mode/);
+  assert.match(panel, /setDraftMode\(agentIsIsolated\(draftAgent\) \? 'background' : mode\)/);
   assert.match(panel, /<ClosedModelLabel models=\{activeModels\} model=\{active\.model\} \/>/);
   assert.match(panel, /const agentIsIsolated = \(agent: AgentKind\) => agentDefinition\(agent\)\.isolated;/);
   assert.match(
@@ -69,12 +69,17 @@ test('full access is a DeepSeek Harness-only, acknowledged opt-in', () => {
 
   // Current Draft is only reachable with full access; the header New session
   // action still prefers the Agent Change.
-  assert.match(panel, /agentIsIsolated\(draftAgent\) && !fullAccess \? 'background' : mode/);
+  assert.match(panel, /const newSession = \(mode: AgentMode\) => \{[\s\S]*?setFullAccess\(false\);[\s\S]*?setDraftMode\(agentIsIsolated\(draftAgent\) \? 'background' : mode\);/);
   assert.match(panel, /newSession\(agentIsIsolated\(draftAgent\) \? 'background' : 'live'\)/);
-  assert.match(panel, /\(!agentIsIsolated\(draftAgent\) \|\| fullAccess\)/);
+  assert.doesNotMatch(panel, /!agentIsIsolated\(draftAgent\) \|\| fullAccess/);
+  assert.match(panel, /\{!agentIsIsolated\(draftAgent\) && \(/);
   assert.match(panel, /active\.fullAccess && \(/);
   assert.match(panel, /Full access is on/);
   assert.match(panel, /Full access \(high risk\)/);
+  // Creating a session consumes the draft confirmation; every new-session
+  // entry resets the draft to Standard + New Agent Change, while the existing
+  // session keeps its own snapshot.fullAccess marker.
+  assert.match(panel, /setFullAccess\(false\);\s*setPendingLiveAfterFullAccess\(false\);\s*setFullAccessDialogOpen\(false\);\s*if \(agentIsIsolated\(agent\)\) setDraftMode\('background'\);/);
   // The location control always shows Current Draft + New Agent Change, for
   // every Agent. For Standard DSH, clicking Current Draft starts the full-access
   // opt-in dialog and confirming selects Current Draft.
