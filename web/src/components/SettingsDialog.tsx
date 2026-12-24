@@ -29,6 +29,7 @@ export interface SpaceSettingsInput {
   name: string;
   features: SpaceFeatures;
   plugins: readonly BuiltinPlugin[];
+  localPlugins?: ReactNode;
   ready: boolean;
   configurationError?: string;
   /** Where the Space lives ("Local only", "Synced with Cloud") and its Cloud action. */
@@ -335,7 +336,7 @@ function RevokeConfirmDialog({
 
 // ── Main Settings Dialog ──
 
-type Page = 'space-general' | `space-plugin:${string}` | 'app-general' | 'account' | 'keys';
+type Page = 'space-general' | 'local-plugins' | `space-plugin:${string}` | 'app-general' | 'account' | 'keys';
 
 /**
  * One Settings window, as in Notion or Linear: the open Space's settings
@@ -464,6 +465,7 @@ export function SettingsDialog({
   );
   const pluginPage = page.startsWith('space-plugin:') ? pluginPages.find((plugin) => `space-plugin:${plugin.id}` === page) : undefined;
   const title = page === 'space-general' ? t('General')
+    : page === 'local-plugins' ? t('Local plugins')
     : pluginPage ? tl(pluginPage.settings!.title)
     : page === 'app-general' ? t('General')
     : page === 'account' ? t('Account') : t('API Keys');
@@ -521,6 +523,8 @@ export function SettingsDialog({
         </fieldset>
       </>
     );
+  } else if (page === 'local-plugins') {
+    body = space?.localPlugins;
   } else if (page === 'app-general') {
     body = (
       <>
@@ -705,6 +709,7 @@ export function SettingsDialog({
                 <p className="truncate px-2.5 pb-1 text-meta font-medium text-text-tertiary" title={space.name}>{space.name}</p>
                 {navItem('space-general', t('General'))}
                 {pluginPages.map((plugin) => navItem(`space-plugin:${plugin.id}`, tl(plugin.settings!.title)))}
+                {space.localPlugins && navItem('local-plugins', t('Local plugins'))}
                 <div className="h-4" />
               </>
             )}

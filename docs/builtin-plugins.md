@@ -6,12 +6,12 @@ Excalidraw remains a reader for drawing files.
 
 ## The boundary
 
-`web/src/plugins/builtins.ts` is the only production list. Its entries are
-reviewed TypeScript shipped with CoWiki, **not installable third-party plugins**.
-CoWiki does not discover, import or evaluate JavaScript from a Space. There is
-no marketplace, external-code loading, permission UI or sandbox promise here.
-This is an internal application boundary, not an isolation boundary against
-malicious code bundled into the application.
+`web/src/plugins/builtins.ts` lists trusted TypeScript shipped with CoWiki.
+Its adapter is an internal application boundary. It cannot isolate malicious
+code bundled into the client. Separately, desktop users can explicitly install
+[declarative preview plugins](local-preview-plugins.md). Those JSON packages
+have their own read-only interpreter and never receive the built-in adapter.
+CoWiki does not discover, import or evaluate JavaScript from a Space.
 
 The host rejects duplicate plugin IDs, namespaced action IDs and view tabs.
 Views and actions become available after the local Space settings load.

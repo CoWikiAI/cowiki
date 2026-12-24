@@ -8,13 +8,13 @@ import { listTaskSources } from '@/local-api';
 import { openExternalUrl } from '@/external-links';
 import { TaskAssignee, TaskFilters } from './TaskAssignment';
 import { useTaskPeople, type TaskDirectory } from './useTaskPeople';
-import { addDays, dateKey, fromDateKey, journalDateFromPath, startOfIsoWeek, type JournalConfig } from '@/lib/journal';
+import { addDays, dateKey, fromDateKey, startOfIsoWeek, type JournalConfig } from '@/lib/journal';
 import { useTodayKey } from '@/lib/useTodayKey';
 import { useI18n } from '@/lib/I18nContext';
 import { cn } from '@/lib/utils';
 import {
   effectiveDoneDate,
-  extractTasks,
+  tasksFromSources,
   filterTasks,
   groupTasks,
   newTaskLine,
@@ -165,10 +165,7 @@ export function TasksView({ workspaceSlug, directory, journal, onOpenPage, onTog
       listTaskSources(workspaceSlug)
         .then((sources) => {
           if (cancelled) return;
-          setTasks(sources.flatMap((source) => {
-            const day = journalDateFromPath(journal, source.path);
-            return extractTasks(source.path, source.content, day ? dateKey(day) : null);
-          }));
+          setTasks(tasksFromSources(sources, journal));
           setPending(new Set());
           setError('');
         })

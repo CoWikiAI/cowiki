@@ -120,6 +120,7 @@ import {
 import { dateKey, fromDateKey, journalTimeline } from '@/lib/journal';
 import { useTodayKey } from '@/lib/useTodayKey';
 import { ensureDatePage } from '@/lib/date-page';
+import { usePreviewPlugins } from '@/plugins/PreviewPlugins';
 import { BUILTIN_PLUGINS } from '@/plugins/builtins';
 import { createPluginHost, createSpaceActivationTracker, type PluginHostOptions, type PluginSnapshot } from '@/plugins/host';
 import { createSpacePageAdapter, PluginUnavailableError } from '@/plugins/space-pages';
@@ -1151,9 +1152,13 @@ export function MainLayout() {
   const pluginActions = pluginHost.actions(activePlugins);
   const pluginViews = pluginHost.views(activePlugins);
 
+  const previews = usePreviewPlugins(isLocalSpace(activeWorkspace) ? activeWorkspace : null,
+    pluginViews.some(view => view.tab === 'tasks'), () => pluginSnapshot.current);
   const dispatchPluginAction = async (id: string) => {
-    try { await pluginHost.dispatch(id); }
-    catch (error) { setMessage({ text: error instanceof Error ? error.message : String(error), type: 'error' }); }
+    try {
+      if (previews.actions.some(action => action.id === id)) await previews.run(id);
+      else await pluginHost.dispatch(id);
+    } catch (error) { setMessage({ text: error instanceof Error ? error.message : String(error), type: 'error' }); }
   };
 
   /** Navigate like Obsidian: resolve by name anywhere, create the note if missing. */
@@ -1933,7 +1938,7 @@ export function MainLayout() {
                 onSettings={() => openSettings(isLocalSpace(activeWorkspace) ? 'space' : 'app')}
                 pluginViews={pluginViews}
                 // Journals already provides a sidebar entry for Daily Notes.
-                pluginActions={pluginActions.filter((action) => action.id !== 'journal:today')}
+                pluginActions={[...pluginActions.filter((action) => action.id !== 'journal:today'), ...previews.actions]}
                 onPluginAction={(id) => { void dispatchPluginAction(id); }}
                 onRenameSpace={
                   activeWorkspace && ((desktop && !!activeWorkspace.localPath) || (!desktop && isOwner && !personal))
@@ -2655,6 +2660,9 @@ export function MainLayout() {
         onClose={() => setObsidianImportOpen(false)}
         onImported={handleObsidianImported}
       />
+      {previews.dialog((path, line, current) => {
+        if (activeWorkspace) void selectPage(activeWorkspace, conceptIdFromPath(path), path, true, current, line);
+      })}
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
@@ -2663,6 +2671,7 @@ export function MainLayout() {
           name: activeWorkspace.name,
           features: activeFeatures,
           plugins: BUILTIN_PLUGINS,
+          localPlugins: previews.settings,
           ready: activeFeaturesReady,
           configurationError: featureLoadErrors[activeWorkspace.id],
           place: { label: workspaceContext.label, detail: workspaceContext.detail, action: desktop ? spaceCloudAction : null },

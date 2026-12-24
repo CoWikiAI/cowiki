@@ -32,6 +32,8 @@ interface FixtureOptions {
   disabled?: boolean;
   secondSpace?: boolean;
   allModules?: boolean;
+  tasksFromFiles?: boolean;
+  beforeTasks?: () => Promise<void>;
 }
 async function desktop(page: Page, options: FixtureOptions = {}) {
   const files = new Map([['Welcome', '# Welcome\n'], ['Template', '# {{title}}\n\nFrom my template {{date}}']]);
@@ -76,7 +78,12 @@ async function desktop(page: Page, options: FixtureOptions = {}) {
       case 'local_read_space_config': await options.beforeConfig?.(args.spaceSlug); return config;
       case 'local_write_space_config': config = args.config; return;
       case 'local_list_page_comments': return { comments: [], snapshots: [] };
-      case 'local_list_task_sources': case 'local_list_card_sources': case 'local_list_broken_links':
+      case 'local_list_task_sources':
+        await options.beforeTasks?.();
+        if (options.tasksFromFiles) return Array.from(notes, ([slug, content]) => ({ path: slug + '.md', content }));
+        if (options.allModules) return [];
+        throw new Error('Unsupported fixture IPC: ' + cmd);
+      case 'local_list_card_sources': case 'local_list_broken_links':
         if (options.allModules) return [];
         throw new Error('Unsupported fixture IPC: ' + cmd);
       case 'local_read_card_reviews':
@@ -240,6 +247,145 @@ test('disabling an open plugin view returns Home and keeps the other views avail
   await expect(page.locator('article')).toContainText('Welcome');
   expect(state.config().features.modules).toMatchObject({ tasks: false, flashcards: false, journal: true });
   expect(state.creates).toEqual([]);
+});
+
+async function openLocalPlugins(page: Page) {
+  await openModulesSettings(page);
+  await page.getByRole('button', { name: 'Local plugins', exact: true }).click();
+}
+
+const previewPlugin = {
+  id: 'test.notes', version: '1.0.0', api: 0, permissions: ['tasks.read'],
+  entry: { id: 'show', label: 'Read list', title: 'Finished', blocks: [
+    { type: 'tasks', status: 'done', completed: 'this-week', groupBy: 'date' },
+    { type: 'heading', text: '<img src=x>' },
+  ] },
+};
+
+async function choosePlugin(page: Page, plugin = previewPlugin) {
+  await page.getByLabel('Choose plugin file').setInputFiles({
+    name: 'plugin.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(plugin)),
+  });
+}
+
+test('a read-only preview needs a grant per Space and a new grant after replacement', async ({ page }) => {
+  const state = await desktop(page, { allModules: true, secondSpace: true, tasksFromFiles: true });
+  const original = '# Welcome\n- [x] Monday [done:: 2026-10-26]\n- [x] Sunday ✅ 2026-11-01\n- [x] Earlier ✅ 2026-10-25\n- [ ] Pending';
+  state.files.set('Welcome', original);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const action = button('Read list');
+  const dialog = page.getByRole('dialog');
+  const enable = button('Allow task reading and enable');
+  await page.goto(origin + '/personal/Welcome');
+  await expect(page.locator('article')).toContainText('Monday');
+  await expect(action).toHaveCount(0);
+  await openLocalPlugins(page);
+  // Home may already have counted tasks during startup. Installation adds no read.
+  const readsBeforeInstall = state.calls.local_list_task_sources ?? 0;
+  await choosePlugin(page, { ...previewPlugin, api: 1 });
+  await expect(dialog).toContainText('This client supports API 0');
+  await choosePlugin(page);
+  await button('Install without enabling').click();
+  await page.keyboard.press('Escape');
+  await expect(action).toHaveCount(0);
+  expect(state.calls.local_list_task_sources ?? 0).toBe(readsBeforeInstall);
+  await openLocalPlugins(page);
+  await enable.click();
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await expect(action).toBeVisible();
+  for (let run = 0; run < 2; run++) {
+    await action.click();
+    await expect(dialog).toContainText('Monday');
+    await expect(dialog).toContainText('Sunday');
+    await expect(dialog).not.toContainText(/Earlier|Pending/);
+    await expect(dialog).toContainText('<img src=x>');
+    await expect(dialog.locator('input, img')).toHaveCount(0);
+    if (!run) await page.keyboard.press('Escape');
+  }
+  await dialog.getByRole('button', { name: /Monday.*Welcome.md.*Line 2/ }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('article')).toContainText('Monday');
+  await button('W').click();
+  await expect(action).toHaveCount(0);
+  await openLocalPlugins(page);
+  await enable.click();
+  await page.keyboard.press('Escape');
+  await action.click();
+  await expect(dialog).toContainText('No tasks here.');
+  await expect(dialog).not.toContainText('Monday');
+  await page.keyboard.press('Escape');
+  await button('P').click();
+  await expect(action).toBeVisible();
+  await openLocalPlugins(page);
+  await choosePlugin(page, { ...previewPlugin, version: '1.1.0', entry: { ...previewPlugin.entry, title: 'Updated' } });
+  await button('Replace and revoke all grants').click();
+  await enable.click();
+  await page.keyboard.press('Escape');
+  await action.click();
+  await expect(dialog).toContainText('Updated');
+  await page.keyboard.press('Escape');
+  await button('W').click();
+  await expect(action).toHaveCount(0);
+  await button('P').click();
+  await expect(action).toBeVisible();
+  await openLocalPlugins(page);
+  await button('Disable').click();
+  await page.keyboard.press('Escape');
+  await expect(action).toHaveCount(0);
+  await openLocalPlugins(page);
+  await enable.click();
+  await button('Uninstall').click();
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await expect(journalsButton(page)).toBeVisible();
+  await expect(button('Tasks')).toBeVisible();
+  await expect(button('Flashcards')).toBeVisible();
+  await expect(action).toHaveCount(0);
+  expect(state.files.get('Welcome')).toBe(original);
+  expect(state.calls.local_write_page ?? 0).toBe(0);
+  expect(state.calls.local_write_space_config ?? 0).toBe(0);
+});
+
+for (const change of ['switch away and back', 'disable and re-enable']) test('drop a pending preview after ' + change, async ({ page }) => {
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let held = false;
+  const state = await desktop(page, { allModules: true, secondSpace: true, tasksFromFiles: true,
+    beforeTasks: async () => {
+      if (!held) return;
+      held = false;
+      started.resolve();
+      await gate.promise;
+    } });
+  state.files.set('Welcome', '# Welcome\n- [x] Private ✅ 2026-11-01');
+  await page.goto(origin + '/personal/Welcome');
+  await openLocalPlugins(page);
+  await choosePlugin(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('Install without enabling').click();
+  await button('Allow task reading and enable').click();
+  await page.keyboard.press('Escape');
+  try {
+    held = true;
+    await button('Read list').click();
+    await started.promise;
+    if (change === 'switch away and back') {
+      await button('W').click();
+      await expect(button('Read list')).toHaveCount(0);
+      await button('P').click();
+    } else {
+      await openLocalPlugins(page);
+      await button('Disable').click();
+      await button('Allow task reading and enable').click();
+      await page.keyboard.press('Escape');
+    }
+    await expect(button('Read list')).toBeVisible();
+  } finally { gate.resolve(); }
+  await page.waitForFunction(() => Reflect.get(window, '__TAURI_INTERNALS__').pending === 0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await button('Read list').click();
+  await expect(page.getByRole('dialog')).toContainText('Private');
 });
 
 test('a deep link opens its page; the root opens Home without writing a note', async ({ page }) => {

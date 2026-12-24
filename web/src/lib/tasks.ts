@@ -1,3 +1,5 @@
+import { dateKey, journalDateFromPath, type JournalConfig } from './journal.ts';
+
 /**
  * Wiki-native tasks. A task is a Markdown list item that already lives in a
  * page (journal, project page, meeting note). Views only read and rewrite that
@@ -399,6 +401,14 @@ function ignoredLines(lines: string[]): Set<number> {
     }
   }
   return ignored;
+}
+
+/** Keep Logseq journal date fallback identical in Tasks, Home and read-only queries. */
+export function tasksFromSources(sources: { path: string; content: string }[], journal: JournalConfig): TaskItem[] {
+  return sources.flatMap(source => {
+    const day = journalDateFromPath(journal, source.path);
+    return extractTasks(source.path, source.content, day ? dateKey(day) : null);
+  });
 }
 
 /** Extract every task from a page's full file content. */
