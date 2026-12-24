@@ -23,6 +23,52 @@ pub(crate) fn find_executable(
         .find(|path| path.is_file())
 }
 
+/// DeepSeek Harness ships `dsh` as a batch wrapper that starts the bundled
+/// Electron executable in Node mode. Run that native process directly instead
+/// of letting Rust put the batch file through cmd.exe (which would re-parse
+/// prompts and open a console window).
+pub(crate) fn resolve_deepseek_harness(executable: &Path) -> Option<Result<Invocation, String>> {
+    let name = executable.file_name()?.to_str()?;
+    if !name.eq_ignore_ascii_case("dsh.cmd") {
+        return None;
+    }
+    Some(deepseek_harness_invocation(executable))
+}
+
+fn deepseek_harness_invocation(executable: &Path) -> Result<Invocation, String> {
+    // <root>\resources\runtime\cli\bin\dsh.cmd
+    let mut root = executable
+        .parent()
+        .ok_or_else(|| "DeepSeek Harness launcher has no installation folder".to_string())?;
+    for _ in 0..4 {
+        root = root
+            .parent()
+            .ok_or_else(|| "DeepSeek Harness launcher has no installation folder".to_string())?;
+    }
+    let program = root.join("DeepSeek Harness.exe");
+    let app_asar = root.join("resources").join("app.asar");
+    let cli = app_asar
+        .join("dsh")
+        .join("node_modules")
+        .join("@deepseek-ai")
+        .join("dsh-desktop-host")
+        .join("lib")
+        .join("cli.js");
+    // `app.asar` is a real file, not a directory: the CLI entry point lives in
+    // Electron's virtual ASAR filesystem, so `cli.is_file()` is always false
+    // here. Electron reads that path itself once it runs in Node mode.
+    if !program.is_file() || !app_asar.is_file() {
+        return Err(format!(
+            "DeepSeek Harness is not completely installed at {}; reinstall DeepSeek Harness or add its runtime CLI folder to PATH",
+            root.display()
+        ));
+    }
+    Ok(Invocation {
+        program,
+        arguments: vec![OsString::from("--expose-internals"), cli.into_os_string()],
+    })
+}
+
 pub(crate) fn resolve(
     executable: &Path,
     directories: impl IntoIterator<Item = PathBuf>,
@@ -207,14 +253,15 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let shim = npm_fixture(temp.path());
         std::fs::write(temp.path().join("node.exe"), "fixture").unwrap();
-        let (program, arguments) = super::super::resolve_native_launch(&shim).unwrap();
-        assert_eq!(program, temp.path().join("node.exe"));
+        let launch = super::super::resolve_native_launch(&shim).unwrap();
+        assert_eq!(launch.program, temp.path().join("node.exe"));
         assert_eq!(
-            arguments.len(),
+            launch.args.len(),
             1,
             "the resolved entry is the first argument"
         );
-        assert!(arguments[0].ends_with("cli.js"));
+        assert!(launch.args[0].ends_with("cli.js"));
+        assert!(launch.env.is_empty());
     }
 
     #[cfg(windows)]
@@ -329,6 +376,51 @@ mod tests {
             observed,
             "ConPTY output: {}",
             String::from_utf8_lossy(&output)
+        );
+    }
+    #[cfg(windows)]
+    fn deepseek_fixture(root: &Path) -> PathBuf {
+        let bin = root
+            .join("resources")
+            .join("runtime")
+            .join("cli")
+            .join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(root.join("DeepSeek Harness.exe"), "fixture").unwrap();
+        std::fs::create_dir_all(root.join("resources")).unwrap();
+        // The real installation has a single app.asar archive here; the
+        // DeepSeek CLI entry lives inside its virtual filesystem.
+        std::fs::write(root.join("resources").join("app.asar"), "fixture").unwrap();
+        let shim = bin.join("dsh.cmd");
+        std::fs::write(&shim, "@echo off\r\n").unwrap();
+        shim
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_launch_runs_the_deepseek_harness_wrapper_as_node_mode_electron() {
+        let temp = tempfile::tempdir().unwrap();
+        let shim = deepseek_fixture(temp.path());
+        let launch = super::super::resolve_native_launch(&shim).unwrap();
+        assert_eq!(launch.program, temp.path().join("DeepSeek Harness.exe"));
+        assert_eq!(launch.args[0], "--expose-internals");
+        assert!(launch.args[1].ends_with("cli.js"));
+        assert_eq!(
+            launch.env,
+            vec![("ELECTRON_RUN_AS_NODE".to_string(), "1".to_string())]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_launch_reports_an_incomplete_deepseek_harness_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let shim = deepseek_fixture(temp.path());
+        std::fs::remove_file(temp.path().join("DeepSeek Harness.exe")).unwrap();
+        let error = super::super::resolve_native_launch(&shim).unwrap_err();
+        assert!(
+            error.contains("DeepSeek Harness is not completely installed"),
+            "{error}"
         );
     }
 }

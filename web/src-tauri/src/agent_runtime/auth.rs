@@ -193,13 +193,14 @@ fn run_quiet(
     environment: &[(String, String)],
     timeout: Duration,
 ) -> Result<Option<String>, String> {
-    let (program, shim_arguments) = crate::terminal::resolve_native_launch(executable)?;
-    let mut child = match crate::quiet_command::quiet(&program)
-        .args(shim_arguments)
+    let launch = crate::terminal::resolve_native_launch(executable)?;
+    let mut child = match crate::quiet_command::quiet(&launch.program)
+        .args(launch.args)
         .args(args)
         .current_dir(probe_directory())
         .env_clear()
         .envs(environment.iter().map(|(key, value)| (key, value)))
+        .envs(launch.env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -351,7 +352,7 @@ pub(crate) fn probe_acp_rpc(
     let can_sign_in = acp::sign_in_method(&initialized).is_some();
     let terminal_sign_in = acp::terminal_sign_in(agent, &initialized);
     let mut signed_out = agent == AgentKind::Grok && !grok_signed_in(environment);
-    let mut models = acp::listed_models(&initialized);
+    let mut models = acp::listed_models_for(agent, &initialized);
     let mut account = acp::account_label(&initialized);
     // Standard ACP v1 agents (Antigravity CLI, OpenCode, Hermes) report their
     // available models and auth status on `session/new` rather than `initialize`.
@@ -363,7 +364,7 @@ pub(crate) fn probe_acp_rpc(
             PROBE_TIMEOUT,
         ) {
             Ok(session) => {
-                models = acp::listed_models(&session);
+                models = acp::listed_models_for(agent, &session);
                 account = account.or_else(|| acp::account_label(&session));
                 if initialized
                     .pointer("/agentCapabilities/sessionCapabilities/close")
@@ -437,10 +438,13 @@ fn spawn_listening(
             .iter()
             .map(|(key, value)| (key.to_string(), value.to_string())),
     );
-    let (program, mut resolved_arguments) = crate::terminal::resolve_native_launch(program)?;
+    let launch = crate::terminal::resolve_native_launch(program)?;
+    env.retain(|(key, _)| !launch.env.iter().any(|(fixed, _)| fixed == key));
+    env.extend(launch.env);
+    let mut resolved_arguments = launch.args;
     resolved_arguments.extend(args.iter().map(|argument| argument.to_string()));
     let spec = LaunchSpec {
-        program,
+        program: launch.program,
         args: resolved_arguments,
         cwd: probe_directory(),
         env,

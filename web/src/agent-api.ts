@@ -33,6 +33,8 @@ export type CreateSessionRequest = {
   title?: string;
   /** One of the models the Agent listed; omitted = its default. */
   model?: string | null;
+  /** High-risk DeepSeek Harness opt-in; requires the dialog acknowledgment. */
+  fullAccess?: boolean;
 };
 
 export type SessionSubscription = {
@@ -49,7 +51,7 @@ export function createAgentApi(transport: AgentTransport = tauriTransport) {
     onLogin: (handler: (event: LoginEvent) => void) => transport.listen<LoginEvent>('agent:login', handler),
     list: (spaceSlug: string) => call<AgentSnapshot[]>('agent_list_sessions', { spaceSlug }),
     create: (request: CreateSessionRequest) => call<AgentSnapshot>('agent_create_session', {
-      request: { ...request, changeId: request.changeId ?? null, title: request.title ?? null, model: request.model ?? null },
+      request: { ...request, changeId: request.changeId ?? null, title: request.title ?? null, model: request.model ?? null, fullAccess: request.fullAccess ?? false },
     }),
     setModel: (sessionId: string, model: string | null) => call<AgentSnapshot>('agent_set_model', { sessionId, model }),
     snapshot: (sessionId: string) => call<AgentSnapshot>('agent_snapshot', { sessionId }),

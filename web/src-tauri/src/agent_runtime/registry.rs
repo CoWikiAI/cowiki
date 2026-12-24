@@ -44,7 +44,8 @@ pub fn native_protocol(agent: AgentKind) -> Option<&'static str> {
         | AgentKind::OpenCode
         | AgentKind::Hermes
         | AgentKind::Cursor
-        | AgentKind::Kimi => Some("acp"),
+        | AgentKind::Kimi
+        | AgentKind::Deepseek => Some("acp"),
     }
 }
 
@@ -58,6 +59,9 @@ pub struct CreateSession {
     pub title: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// Explicit high-risk opt-in, only accepted for DeepSeek Harness.
+    #[serde(default)]
+    pub full_access: bool,
 }
 
 struct SessionState {
@@ -500,6 +504,23 @@ impl AgentRuntime {
                 agent_display_name(request.agent)
             ));
         }
+        if request.full_access && request.agent != AgentKind::Deepseek {
+            return Err("Full access is only available for DeepSeek Harness.".to_string());
+        }
+        // DeepSeek Harness applies workspace writes without asking CoWiki for
+        // per-action approval. Keep its work inside an isolated Agent Change so
+        // every edit is reviewed before it reaches the Draft. The Current Draft
+        // is locked unless the person explicitly enabled high-risk full access
+        // for this session.
+        if request.agent == AgentKind::Deepseek
+            && request.mode != AgentMode::Background
+            && !request.full_access
+        {
+            return Err(format!(
+                "{} runs in an isolated Agent Change by default. Enable Full access (high risk) to edit the Current Draft.",
+                agent_display_name(request.agent)
+            ));
+        }
         let (space_id, space_path, cwd) = self.resolve_directories(
             &request.space_slug,
             request.mode,
@@ -518,6 +539,7 @@ impl AgentRuntime {
             title,
             space_slug: request.space_slug,
             mode: request.mode,
+            full_access: request.full_access,
             change_id: request.change_id,
             thread_id: None,
             model: None,
@@ -781,6 +803,7 @@ impl AgentRuntime {
             space_id,
             cwd,
             model,
+            full_access,
         ) = {
             let mut state = lock(&session.state).map_err(OpenError::Failed)?;
             if let Some(provider) = state
@@ -814,6 +837,7 @@ impl AgentRuntime {
                 state.space_id.clone(),
                 state.cwd.clone(),
                 state.snapshot.requested_model.clone(),
+                state.snapshot.full_access,
             )
         };
         // Re-check the binding: the Space may have moved or the Change closed.
@@ -845,6 +869,7 @@ impl AgentRuntime {
                 mcp
             }),
             model: model.clone(),
+            full_access,
         };
         let sink = self.sink(session, generation);
         let opened = self.inner.launcher.open(config, resume, sink)?;

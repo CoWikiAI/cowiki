@@ -6,7 +6,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { modelLabel, type ModelOption } from '@/lib/agent-session';
+import { compactModelName, modelLabel, type ModelOption } from '@/lib/agent-session';
 import { useI18n } from '@/lib/I18nContext';
 
 /** The model, as a quiet word in the composer's footer. It lists only the
@@ -25,8 +25,9 @@ export function ModelPicker({
 }) {
   const { t } = useI18n();
   const label = modelLabel(models, value, reported);
+  const displayLabel = label ? compactModelName(label) : null;
   if (models.length === 0) {
-    return label ? <span className="min-w-0 truncate" title={label}>{label}</span> : null;
+    return label ? <span className="min-w-0 truncate" title={label}>{displayLabel}</span> : null;
   }
   return (
     <DropdownMenu>
@@ -34,19 +35,21 @@ export function ModelPicker({
         <button
           type="button"
           aria-label={t('Model: {name}', { name: label ?? t('default') })}
+          title={label ?? undefined}
           className="-mx-1 inline-flex min-w-0 items-center gap-0.5 rounded px-1 transition-colors hover:bg-bg-hover hover:text-text-secondary data-[state=open]:bg-bg-hover data-[state=open]:text-text-secondary"
         >
-          <span className="min-w-0 truncate">{label ?? t('Model')}</span>
+          <span className="min-w-0 truncate">{displayLabel ?? t('Model')}</span>
           <ChevronDown className="size-3 shrink-0" aria-hidden />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top" className="max-h-80 w-64 overflow-y-auto">
+      <DropdownMenuContent align="start" side="top" className="max-h-80 w-72 overflow-y-auto">
         {models.map((model) => {
           const selected = value ? model.id === value : model.isDefault;
+          const itemLabel = compactModelName(model.name);
           return (
-            <DropdownMenuItem key={model.id} onSelect={() => onChange(model.id)} className="items-start gap-2">
+            <DropdownMenuItem key={model.id} onSelect={() => onChange(model.id)} className="items-start gap-2" title={model.name}>
               <span className="min-w-0 flex-1">
-                <span className="block truncate">{model.name}</span>
+                <span className="block truncate">{itemLabel}</span>
                 {model.description && <span className="block truncate text-meta text-text-tertiary">{model.description}</span>}
               </span>
               <Check className={selected ? 'mt-0.5 size-3.5 shrink-0 text-accent' : 'mt-0.5 size-3.5 shrink-0 opacity-0'} aria-hidden />

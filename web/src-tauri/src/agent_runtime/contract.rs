@@ -133,6 +133,9 @@ pub struct AgentSnapshot {
     pub title: String,
     pub space_slug: String,
     pub mode: AgentMode,
+    /// High-risk opt-in: DSH runs with `DSH_PERMISSION_MODE=danger-full-access`.
+    #[serde(default)]
+    pub full_access: bool,
     pub change_id: Option<String>,
     pub thread_id: Option<String>,
     /// The model the agent reports it is using.
@@ -209,6 +212,7 @@ mod tests {
             title: "Task".into(),
             space_slug: "demo".into(),
             mode: AgentMode::Background,
+            full_access: false,
             change_id: Some("c1".into()),
             thread_id: None,
             model: None,
@@ -235,6 +239,7 @@ mod tests {
         assert_eq!(value["sessionId"], "agent:1");
         assert_eq!(value["provider"], "codex");
         assert_eq!(value["status"], "waiting");
+        assert_eq!(value["fullAccess"], false);
         assert_eq!(value["changeId"], "c1");
         assert_eq!(value["items"][0]["type"], "tool");
         assert_eq!(value["items"][0]["toolKind"], "command");

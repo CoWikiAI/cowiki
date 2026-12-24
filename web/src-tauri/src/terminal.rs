@@ -44,6 +44,7 @@ pub enum AgentKind {
     Hermes,
     Cursor,
     Kimi,
+    Deepseek,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -75,6 +76,8 @@ impl AgentKind {
             // only the second name is unambiguous on PATH.
             Self::Cursor => "cursor-agent",
             Self::Kimi => "kimi",
+            // DeepSeek Harness ships its `dsh` launcher under this name.
+            Self::Deepseek => "dsh",
         }
     }
 }
@@ -780,6 +783,9 @@ fn build_agent_command(
         // `validate_terminal_agent` refuses Kimi before this point: it has no
         // interactive initial prompt to carry the Space protocol.
         AgentKind::Kimi => AgentLaunchCommand::new(agent_executable, &[], Vec::new()),
+        // DeepSeek Harness exposes only an ACP server and a GUI; it has no
+        // interactive TUI profile, so it runs in the Agent sidebar only.
+        AgentKind::Deepseek => AgentLaunchCommand::new(agent_executable, &[], Vec::new()),
     }
 }
 
@@ -796,27 +802,57 @@ pub(crate) fn resolve_agent_executable(agent: AgentKind) -> Option<PathBuf> {
     resolve_named_executable(agent.command())
 }
 
+/// A program and literal argv resolved for a native Agent session or probe,
+/// plus environment values the launcher itself needs.
+#[derive(Debug)]
+pub(crate) struct NativeLaunch {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
 /// Resolves a launcher for a native Agent session or probe.
 ///
 /// An npm `.cmd` shim becomes `node.exe <entry>` so prompts and MCP JSON stay
 /// literal argv instead of being re-parsed by the cmd.exe wrapper Rust creates
-/// for batch files.
-pub(crate) fn resolve_native_launch(program: &Path) -> Result<(PathBuf, Vec<String>), String> {
+/// for batch files. The DeepSeek Harness `dsh.cmd` wrapper becomes its
+/// bundled Electron executable in Node mode for the same reason.
+pub(crate) fn resolve_native_launch(program: &Path) -> Result<NativeLaunch, String> {
     #[cfg(windows)]
     {
+        if let Some(invocation) = windows_process::resolve_deepseek_harness(program) {
+            let invocation = invocation?;
+            return Ok(NativeLaunch {
+                program: invocation.program,
+                args: invocation
+                    .arguments
+                    .into_iter()
+                    .map(|argument| argument.to_string_lossy().into_owned())
+                    .collect(),
+                // The dsh.cmd wrapper sets this before launching Electron; a
+                // native launch must pass it explicitly so Electron runs as
+                // Node instead of opening the desktop app.
+                env: vec![("ELECTRON_RUN_AS_NODE".to_string(), "1".to_string())],
+            });
+        }
         let invocation = windows_process::resolve(program, agent_search_directories())?;
-        Ok((
-            invocation.program,
-            invocation
+        Ok(NativeLaunch {
+            program: invocation.program,
+            args: invocation
                 .arguments
                 .into_iter()
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect(),
-        ))
+            env: Vec::new(),
+        })
     }
     #[cfg(not(windows))]
     {
-        Ok((program.to_path_buf(), Vec::new()))
+        Ok(NativeLaunch {
+            program: program.to_path_buf(),
+            args: Vec::new(),
+            env: Vec::new(),
+        })
     }
 }
 
@@ -870,6 +906,7 @@ pub(crate) fn agent_display_name(agent: AgentKind) -> &'static str {
         AgentKind::Hermes => "Hermes Agent",
         AgentKind::Cursor => "Cursor",
         AgentKind::Kimi => "Kimi",
+        AgentKind::Deepseek => "DeepSeek Harness",
     }
 }
 
@@ -1082,6 +1119,33 @@ pub(crate) fn agent_search_directories() -> Vec<PathBuf> {
     #[cfg(windows)]
     if let Some(appdata) = std::env::var_os("APPDATA") {
         directories.push(PathBuf::from(appdata).join("npm"));
+    }
+    // DeepSeek Harness installs its `dsh` CLI here. PATH normally contains it
+    // too; keep the fixed location as a fallback for sessions that started
+    // before DeepSeek Harness was installed.
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            directories.push(
+                PathBuf::from(local)
+                    .join("Programs")
+                    .join("DeepSeek Harness")
+                    .join("resources")
+                    .join("runtime")
+                    .join("cli")
+                    .join("bin"),
+            );
+        }
+        if let Some(program_files) = std::env::var_os("ProgramFiles") {
+            directories.push(
+                PathBuf::from(program_files)
+                    .join("DeepSeek Harness")
+                    .join("resources")
+                    .join("runtime")
+                    .join("cli")
+                    .join("bin"),
+            );
+        }
     }
     let mut unique = Vec::new();
     for directory in directories {
@@ -1526,9 +1590,10 @@ fn validate_initial_command(agent: AgentKind, initial_command: Option<&str>) -> 
 }
 
 /// Every terminal Agent starts with CoWiki's Space protocol; Kimi has no way
-/// to take it at launch, so it runs only in the Agent sidebar.
+/// to take it at launch, and DeepSeek Harness has no terminal profile, so they
+/// run only in the Agent sidebar.
 fn validate_terminal_agent(agent: AgentKind) -> Result<(), String> {
-    if agent == AgentKind::Kimi {
+    if matches!(agent, AgentKind::Kimi | AgentKind::Deepseek) {
         return Err(format!(
             "{} runs in the Agent sidebar only",
             agent_display_name(agent)

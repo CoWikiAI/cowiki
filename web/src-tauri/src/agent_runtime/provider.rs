@@ -72,6 +72,9 @@ pub struct ProviderConfig {
     /// A model the person chose from the ones the agent listed; `None`
     /// keeps the agent's own default.
     pub model: Option<String>,
+    /// Explicit high-risk opt-in for DeepSeek Harness: launch DSH with
+    /// `DSH_PERMISSION_MODE=danger-full-access` for this session.
+    pub full_access: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -52,6 +52,8 @@ export type AgentSnapshot = {
   title: string;
   spaceSlug: string;
   mode: AgentMode;
+  /** High-risk opt-in: DSH runs with danger-full-access for this session. */
+  fullAccess?: boolean;
   changeId: string | null;
   threadId: string | null;
   /** The model the Agent reports it is using. */
@@ -124,6 +126,21 @@ export function modelLabel(models: readonly ModelOption[], chosen: string | null
   }
   const fallback = models.find((model) => model.isDefault);
   return fallback ? named(fallback) : null;
+}
+
+/** Compact model labels for the narrow composer footer, where DSH's full
+ * "DeepSeek Account · DeepSeek-V4.1-Flash" would be truncated. The picker
+ * list, tooltip and accessibility label keep the full name; other Agents'
+ * model names are returned unchanged. */
+export function compactModelName(name: string): string {
+  if (!/deepseek/i.test(name)) return name;
+  return name
+    .split(/\s*·\s*/)
+    .map((part) => part
+      .replace(/^DeepSeek\s+/i, '')
+      .replace(/^DeepSeek[-_ ]/i, '')
+      .replace(/^v(?=\d)/i, 'V'))
+    .join('·');
 }
 
 export type SessionGroup = { label: string; sessions: AgentSnapshot[] };

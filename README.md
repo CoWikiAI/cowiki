@@ -43,7 +43,7 @@
 | --- | --- |
 | **Local Spaces** | A Space is an ordinary folder. No account, server, or external database is required. |
 | **Agent-compiled Wiki** | Add URLs, PDFs, documents, spreadsheets, or slides. Agents compile them into structured, linked knowledge. |
-| **Bring your own agents** | Work with Codex or Claude Code in the Agent sidebar, or let Grok, Antigravity, and other file/MCP-capable agents work on the same Space. |
+| **Bring your own agents** | Work with Codex or Claude Code in the Agent sidebar, or let Grok, Antigravity, DeepSeek Harness, and other file/MCP-capable agents work on the same Space. |
 | **Git-based review** | Inspect human and agent edits as diffs, then merge, discard, commit, or checkpoint them. |
 | **OKF-native** | CoWiki follows [Google's Open Knowledge Format v0.1](docs/okf-v0.1.md), keeping knowledge readable, linked, and portable. |
 | **Collaboration-ready** | The same local Space can later gain cloud publishing, permissions, and team review. |
@@ -114,7 +114,14 @@ backend.
 Before launch, the Agent panel checks the selected local CLI using the login
 shell on macOS/Linux or native executable/npm discovery on Windows, and
 delegates authentication to that CLI, so CoWiki never
-reads or stores Agent credentials. Available Agents start in the Current Draft.
+reads or stores Agent credentials. Most Agents can start in the Current Draft.
+DeepSeek Harness runs in an isolated Agent Change for review by default: it talks
+to the built-in `dsh acp` server, defaults to the signed-in DeepSeek Account
+(DeepSeek-V4.1-Flash, with DeepSeek-V4-Pro selectable), and is not a terminal
+Agent because DSH Desktop has no TUI profile. A per-session, high-risk **Full
+access** opt-in (DSH `danger-full-access`, unlocking the Current Draft) is only
+available after an explicit risk acknowledgment; see
+[docs/deepseek-harness.md](docs/deepseek-harness.md).
 
 ## Roadmap
 

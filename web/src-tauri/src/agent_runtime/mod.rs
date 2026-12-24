@@ -43,7 +43,8 @@ pub fn open_with_protocol(
         | AgentKind::OpenCode
         | AgentKind::Hermes
         | AgentKind::Cursor
-        | AgentKind::Kimi => acp::open(config, resume, sink),
+        | AgentKind::Kimi
+        | AgentKind::Deepseek => acp::open(config, resume, sink),
     }
 }
 
@@ -62,13 +63,21 @@ impl ProviderLauncher for LocalLauncher {
             .ok_or_else(|| OpenError::Failed(not_installed_message(config.agent)))?;
         // Resolve npm shims to `node.exe <entry>` first: passing a `.cmd` to
         // Command would make Rust wrap it in cmd.exe, which re-parses prompts
-        // and MCP JSON and opens a console window.
-        let (program, mut arguments) =
+        // and MCP JSON and opens a console window. DeepSeek Harness resolves
+        // its `dsh.cmd` to the bundled Electron executable in Node mode the
+        // same way.
+        let launch =
             crate::terminal::resolve_native_launch(&executable).map_err(OpenError::Failed)?;
+        let mut arguments = launch.args;
         arguments.append(&mut config.launch.args);
-        config.launch.program = program;
+        config.launch.program = launch.program;
         config.launch.args = arguments;
         config.launch.env = environment::agent_environment();
+        config
+            .launch
+            .env
+            .retain(|(key, _)| !launch.env.iter().any(|(fixed, _)| fixed == key));
+        config.launch.env.extend(launch.env);
         open_with_protocol(config, resume, sink)
     }
 }
@@ -82,6 +91,7 @@ pub fn native_executable(agent: AgentKind) -> Option<PathBuf> {
 pub fn not_installed_message(agent: AgentKind) -> String {
     match agent {
         AgentKind::Claude => "Claude Code is not installed or is not on PATH. Install Claude Code and sign in once, then check again.".to_string(),
+        AgentKind::Deepseek => "DeepSeek Harness is not installed, or its `dsh` CLI is not on PATH. Install DeepSeek Harness (or add its runtime CLI folder to PATH), then check again.".to_string(),
         other => format!("{} is not installed or is not on PATH", agent_display_name(other)),
     }
 }
