@@ -49,6 +49,7 @@ export function AddSourceDialog({
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [importedPdf, setImportedPdf] = useState(false);
   const [importedSources, setImportedSources] = useState<SourceItem[]>([]);
 
   const reset = () => {
@@ -56,6 +57,7 @@ export function AddSourceDialog({
     setSelectedFiles([]);
     setError('');
     setImportedSources([]);
+    setImportedPdf(false);
   };
 
   const handleOpenChange = (isOpen: boolean) => {
@@ -84,6 +86,7 @@ export function AddSourceDialog({
       const result = fileIngestResult(outcomes);
       const imported = outcomes.flatMap((outcome) => outcome.source ? [outcome.source] : []);
       if (imported.length) {
+        if (result.importedPdf) setImportedPdf(true);
         setImportedSources((current) => mergeImportedSources(current, imported));
         onImported();
       }
@@ -147,6 +150,11 @@ export function AddSourceDialog({
                 <p className="mt-1 text-sm text-muted-foreground">
                   {sourceImportStorageLabel(desktop, t)}
                 </p>
+                {importedPdf && (
+                  <p className="mt-1 text-sm">
+                    {t('Only extracted text is saved from PDFs. Keep the original and check for missing scanned pages.')}
+                  </p>
+                )}
               </div>
             </div>
             {error && (

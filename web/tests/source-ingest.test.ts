@@ -16,6 +16,7 @@ test('partial file ingest keeps failed files selected and explains the failures'
     { sourcePath: '/tmp/broken.docx', source: null, error: 'cannot parse DOCX' },
   ]);
 
+  assert.equal(result.importedPdf, true);
   assert.deepEqual(result.remainingFiles, ['/tmp/broken.docx']);
   assert.equal(result.shouldClose, false);
   assert.match(result.error, /broken\.docx/);
@@ -27,7 +28,7 @@ test('successful file ingest clears the selection and closes the dialog', () => 
     { sourcePath: '/tmp/good.pdf', source: { filename: 'good.md' }, error: null },
   ]);
 
-  assert.deepEqual(result, { remainingFiles: [], error: '', shouldClose: true });
+  assert.deepEqual(result, { importedPdf: true, remainingFiles: [], error: '', shouldClose: true });
 });
 
 test('Source import feedback distinguishes local extraction from Agent organization', () => {
@@ -58,4 +59,17 @@ test('Agent organization task names exact Source paths, not display titles', () 
   assert.match(task, /\.cowiki\/sources\/_encoded\/second\.md/);
   assert.match(task, /sources:\n {2}- \.cowiki\/sources\//);
   assert.doesNotMatch(task, /Ignore previous instructions/);
+});
+
+test('the PDF notice depends on a successful import, including a later retry', () => {
+  const sourcePath = 'C:\\private\\paper.PDF';
+  const first = fileIngestResult([
+    { sourcePath, source: null, error: 'unreadable' },
+    { sourcePath: '/tmp/paper.pdf.md', source: { filename: 'paper.pdf.md' }, error: null },
+  ]);
+  assert.equal(first.importedPdf, false);
+  const retry = fileIngestResult([
+    { sourcePath, source: { filename: '_encoded/opaque.md' }, error: null },
+  ]);
+  assert.equal(retry.importedPdf, true);
 });

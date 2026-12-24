@@ -55,6 +55,11 @@ A Space uses an arbitrary OKF hierarchy. Never assume fixed `wiki/`,
 `entities/`, or `concepts/` directories. Prefer portable Markdown links;
 preserve wikilinks when the Space already uses them.
 
+When reviewing a PDF import, cite only the available text. Report gaps when
+the total and recovered page numbers are known. Otherwise say coverage is
+unknown. A matching `source_hash` identifies the original file but cannot
+tell you whether a scanned page was omitted.
+
 ## Write files, not APIs
 
 Edit the Markdown files directly. Preserve unknown frontmatter fields and the

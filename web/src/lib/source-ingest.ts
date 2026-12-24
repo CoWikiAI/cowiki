@@ -2,6 +2,7 @@ import type { IngestFileOutcome, SourceItem } from '../api.ts';
 import type { TranslationKey } from './i18n.ts';
 
 export interface FileIngestResult {
+  importedPdf: boolean;
   remainingFiles: string[];
   error: string;
   shouldClose: boolean;
@@ -75,12 +76,14 @@ function fileName(path: string): string {
 }
 
 export function fileIngestResult(outcomes: IngestFileOutcome[]): FileIngestResult {
+  const importedPdf = outcomes.some(({ source, sourcePath }) => source && /\.pdf$/i.test(sourcePath));
   const failed = outcomes.filter((outcome) => outcome.error);
   if (failed.length === 0) {
-    return { remainingFiles: [], error: '', shouldClose: true };
+    return { importedPdf, remainingFiles: [], error: '', shouldClose: true };
   }
 
   return {
+    importedPdf,
     remainingFiles: failed.map((outcome) => outcome.sourcePath),
     error: `${failed.length} of ${outcomes.length} file(s) failed: ${failed
       .map((outcome) => `${fileName(outcome.sourcePath)} (${outcome.error})`)
