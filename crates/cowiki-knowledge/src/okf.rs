@@ -1058,7 +1058,8 @@ fn open_existing_index(path: &Path, writable: bool) -> io::Result<std::fs::File>
     Ok(file)
 }
 
-fn read_index(path: &Path) -> io::Result<Option<String>> {
+/// Read a folder listing without following a linked index.
+pub fn read_index(path: &Path) -> io::Result<Option<String>> {
     if index_metadata(path)?.is_none() {
         return Ok(None);
     }
@@ -1164,6 +1165,11 @@ fn replace_index(path: &Path, text: &str, record_change: impl FnOnce()) -> io::R
     Ok(())
 }
 
+/// Edit an index with the same file checks and metadata handling as a refresh.
+pub fn write_index(path: &Path, text: &str) -> io::Result<()> {
+    replace_index(path, text, || {})
+}
+
 /// Reviewing a conforming draft only updates generated listings. Keep their
 /// prior text, not a Git snapshot of the entire Space, for error recovery.
 pub fn refresh_review_indexes(root: &Path) -> Result<(), String> {
@@ -1181,7 +1187,7 @@ impl IndexChanges {
         let mut failures = Vec::new();
         for (path, previous) in self.0.into_iter().rev() {
             let restored = match previous {
-                Some(text) => replace_index(&path, &text, || {}),
+                Some(text) => write_index(&path, &text),
                 None => index_metadata(&path).and_then(|metadata| {
                     if metadata.is_some() {
                         std::fs::remove_file(&path)

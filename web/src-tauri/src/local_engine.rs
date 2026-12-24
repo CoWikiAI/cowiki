@@ -1393,8 +1393,7 @@ impl LocalEngine {
         if to.exists() && !same_item {
             return Err("an item with that name already exists".to_string());
         }
-        let original_title_doc =
-            title_document_path(&from).and_then(|path| std::fs::read_to_string(path).ok());
+        let original_title_doc = read_title_document(&from)?;
         let before = knowledge_index::FileIndex::scan(&space.local_path)?;
         let moved = from_rel != to_rel;
         let new_folders = to
@@ -1464,10 +1463,13 @@ impl LocalEngine {
             }
         }
         if on_disk || !moved {
-            if let (Some(path), Some(body)) = (title_document_path(&to), original_title_doc) {
-                if std::fs::read_to_string(&path).ok().as_ref() != Some(&body) {
-                    if let Err(cause) = std::fs::write(&path, body) {
-                        failures.push(format!("could not restore {}: {cause}", relative(&path)));
+            if let Some(body) = original_title_doc {
+                if read_title_document(&to).ok().flatten().as_ref() != Some(&body) {
+                    if let Err(cause) = write_title_document(&to, &body) {
+                        failures.push(format!(
+                            "could not restore title for {}: {cause}",
+                            relative(&to)
+                        ));
                     }
                 }
             }
@@ -3576,14 +3578,24 @@ fn rename_on_disk(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::rename(from, to).map_err(|error| format!("cannot rename item: {error}"))
 }
 
-fn title_document_path(path: &Path) -> Option<PathBuf> {
+fn read_title_document(path: &Path) -> Result<Option<String>, String> {
     if path.is_dir() {
-        Some(path.join("index.md"))
+        okf::read_index(&path.join("index.md"))
     } else if path.is_file() && DocumentKind::from_path(path) == DocumentKind::Concept {
-        Some(path.to_path_buf())
+        std::fs::read_to_string(path).map(Some)
     } else {
-        None
+        return Ok(None);
     }
+    .map_err(|error| error.to_string())
+}
+
+fn write_title_document(path: &Path, text: &str) -> Result<(), String> {
+    if path.is_dir() {
+        okf::write_index(&path.join("index.md"), text)
+    } else {
+        std::fs::write(path, text)
+    }
+    .map_err(|error| error.to_string())
 }
 
 fn item_name(path: &Path) -> String {
@@ -3611,27 +3623,54 @@ fn retitle_renamed_item(from: &Path, to: &Path, title: Option<&str>) -> Result<(
     if !name_changed && title.is_none() {
         return Ok(());
     }
-    let Some(document) = title_document_path(to) else {
+    let Some(body) = read_title_document(to)? else {
         return Ok(());
     };
-    if !document.is_file() {
-        return Ok(());
-    }
-    let body = std::fs::read_to_string(&document).map_err(|error| error.to_string())?;
     let new_title = title
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(&new_name);
     let updated = set_display_title(&body, new_title)?;
     if updated != body {
-        std::fs::write(&document, updated).map_err(|error| error.to_string())?;
+        write_title_document(to, &updated)?;
     }
     Ok(())
 }
 
-/// Locate the value of a top-level title, including the indented lines of a
-/// literal or folded scalar. Leave the key and the final line ending in place.
-fn yaml_title_range(raw: &str) -> Option<std::ops::Range<usize>> {
+/// Preserve the comment and its separating whitespace. A # inside a quoted
+/// scalar or in a plain value like C# is part of the title, not a comment.
+fn yaml_title_comment(header: &str) -> &str {
+    let header = header.trim_end_matches(['\r', '\n']);
+    let mut chars = header.trim_start().chars();
+    let suffix = match chars.next() {
+        Some(quote @ ('"' | '\'')) => {
+            while let Some(c) = chars.next() {
+                if quote == '"' && c == '\\' {
+                    chars.next();
+                } else if c == quote {
+                    if quote == '\'' && chars.as_str().starts_with('\'') {
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            chars.as_str()
+        }
+        _ => header,
+    };
+    for (i, _) in suffix.match_indices('#') {
+        let before = &suffix[..i];
+        if before.ends_with([' ', '\t']) {
+            return &suffix[before.trim_end_matches([' ', '\t']).len()..];
+        }
+    }
+    ""
+}
+
+/// Include the indented lines of a literal or folded scalar in the edit,
+/// carrying any comment on its header over to the new single-line value.
+fn yaml_title_range(raw: &str) -> Option<(std::ops::Range<usize>, &str)> {
     let mut offset = 0;
     for line in raw.split_inclusive('\n') {
         let start = offset;
@@ -3658,7 +3697,7 @@ fn yaml_title_range(raw: &str) -> Option<std::ops::Range<usize>> {
             }
         }
         let end = raw[..end].trim_end_matches(['\r', '\n']).len();
-        return Some(start + key.len() + 1..end);
+        return Some((start + key.len() + 1..end, yaml_title_comment(value)));
     }
     None
 }
@@ -3687,8 +3726,8 @@ fn set_display_title(source: &str, new_title: &str) -> Result<String, String> {
         let mut yaml = raw.to_owned();
         let quoted = yaml_string(new_title);
         match (&old_title, yaml_title_range(raw)) {
-            (Some(Value::String(_) | Value::Null), Some(range)) => {
-                yaml.replace_range(range, &format!(" {quoted}"));
+            (Some(Value::String(_) | Value::Null), Some((range, comment))) => {
+                yaml.replace_range(range, &format!(" {quoted}{comment}"));
             }
             // Append only when both checks agree the key is absent. An
             // unrecognized spelling of an existing key would create a duplicate.
@@ -4843,6 +4882,41 @@ mod tests {
                 Some("New")
             );
         }
+    }
+
+    #[test]
+    fn renaming_keeps_yaml_title_comments_and_quoted_hashes() {
+        for (before, after) in [
+            ("Old  # keep attribution", "\"New\"  # keep attribution"),
+            ("'Old # part' # keep", "\"New\" # keep"),
+            ("\"Old # part\"\t# keep", "\"New\"\t# keep"),
+            ("Old#part # keep", "\"New\" # keep"),
+            ("|- # keep\r\n  Old # part", "\"New\" # keep"),
+            (">-   # keep\r\n  Old", "\"New\"   # keep"),
+        ] {
+            let original = format!("---\r\ntitle: {before}\r\ntags: [keep]\r\n---\r\nBody");
+            let updated = super::set_display_title(&original, "New").unwrap();
+            assert_eq!(
+                updated,
+                format!("---\r\ntitle: {after}\r\ntags: [keep]\r\n---\r\nBody")
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn renaming_a_folder_refuses_a_linked_index_before_editing_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("Folder");
+        std::fs::create_dir(&folder).unwrap();
+        let note = folder.join("note.md");
+        std::fs::write(&note, "# Keep\n").unwrap();
+        std::os::unix::fs::symlink("note.md", folder.join("index.md")).unwrap();
+
+        let result = super::retitle_renamed_item(&folder, &folder, Some("New"));
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "# Keep\n");
+        assert!(result.is_err());
+        assert!(folder.join("index.md").is_symlink());
     }
 
     #[test]
