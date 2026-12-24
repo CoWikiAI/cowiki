@@ -1,16 +1,17 @@
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
 
+export interface AgentProvenance {
+  name: string;
+  changeId: string;
+  task: string;
+}
+
 export interface CommitProvenance {
   oid: string;
   summary: string;
   author: string;
   committedAt: number;
-}
-
-export interface AgentProvenance {
-  name: string;
-  changeId: string;
-  task: string;
+  agents?: AgentProvenance[];
 }
 
 export interface ReviewProvenance {
@@ -21,22 +22,38 @@ export interface ReviewProvenance {
 
 export interface DocumentProvenance {
   commit?: CommitProvenance | null;
+  commits?: CommitProvenance[] | null;
   agents?: AgentProvenance[] | null;
   review?: ReviewProvenance | null;
 }
 
+export type PageSource =
+  | { kind: 'url'; url: string }
+  | { kind: 'file'; path: string };
+
 export interface PageLineage {
-  sources: string[];
+  sources: PageSource[];
+  commits: CommitProvenance[];
   commit: CommitProvenance | null;
   agents: AgentProvenance[];
   review: ReviewProvenance | null;
 }
 
 export function pageLineage(document: string, provenance?: DocumentProvenance | null): PageLineage {
+  const commits = provenance?.commits?.length
+    ? provenance.commits
+    : provenance?.commit
+      ? [provenance.commit]
+      : [];
+  const commit = commits[0] ?? provenance?.commit ?? null;
+  const agents = provenance?.agents?.length
+    ? provenance.agents
+    : (commit?.agents ?? []);
   return {
     sources: frontmatterSources(document),
-    commit: provenance?.commit ?? null,
-    agents: provenance?.agents ?? [],
+    commits,
+    commit,
+    agents,
     review: provenance?.review ?? null,
   };
 }
@@ -47,54 +64,76 @@ export function sourceFilename(path: string): string {
 
 export { sourceUrlFromDocument as sourceOriginalUrl } from './page-frontmatter.ts';
 
-function frontmatterSources(document: string): string[] {
+function frontmatterSources(document: string): PageSource[] {
   const match = document.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!match || !match[1].includes('sources')) return [];
-  // serde_yaml emits indentless sequences after an Agent edit. Read literal
-  // scalar nodes only, without expanding aliases or constructing nested data.
   try {
     const header = parseDocument(match[1], { logLevel: 'silent', uniqueKeys: false });
     if (header.errors.length || !isMap(header.contents)) return [];
-    // Tolerate unrelated duplicate metadata (e.g. repeated tags), but treat
-    // duplicate top-level `sources` declarations as ambiguous (matching Rust
-    // parse_metadata) rather than silently showing only the first key.
     const sourcePairs = header.contents.items.filter(
       (pair) => isScalar(pair.key) && pair.key.value === 'sources',
     );
     if (sourcePairs.length !== 1) return [];
-    const sources: unknown = sourcePairs[0].value;
-    if (isScalar(sources) && typeof sources.value === 'string' && sources.value.includes(',')) {
-      const whole = normalizeSourceRef(sources.value);
-      const parts = sources.value.split(',').map(normalizeSourceRef);
-      // Match Rust okf::source_references: keep a single filename containing
-      // a comma (e.g. "notes, 2026.md"), otherwise split legacy comma lists
-      // (including lists that mix local Markdown paths with external URLs).
-      if (whole && !parts.every((path) => path !== null)) return [whole];
-      return [...new Set(parts.filter((path): path is string => path !== null))];
+    const raw: unknown = sourcePairs[0].value;
+    const seen = new Set<string>();
+    const results: PageSource[] = [];
+    for (const value of sourceValues(raw)) {
+      const normalized = normalizeSource(value);
+      if (!normalized) continue;
+      const key = normalized.kind === 'url' ? `url:${normalized.url}` : `file:${normalized.path}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push(normalized);
     }
-    const paths = new Set<string>();
-    for (const item of isSeq(sources) ? sources.items : [sources]) {
-      if (!isScalar(item) || typeof item.value !== 'string') continue;
-      const path = normalizeSourceRef(item.value);
-      if (path) paths.add(path);
-    }
-    return [...paths];
+    return results;
   } catch {
     // Malformed frontmatter must not prevent reading the page.
     return [];
   }
 }
 
-function normalizeSourceRef(raw: string): string | null {
+function sourceValues(raw: unknown): string[] {
+  // A YAML list already has explicit boundaries, including commas within URLs.
+  if (isSeq(raw)) {
+    return raw.items.flatMap((item) => isScalar(item) && typeof item.value === 'string' ? [item.value] : []);
+  }
+  if (!isScalar(raw) || typeof raw.value !== 'string') return [];
+  const value = raw.value.trim();
+  if (!value.includes(',')) return [value];
+
+  // Match OKF's source_references before URL parsing can absorb a local path.
+  // A comma in one filename is literal unless each part names a Markdown file.
+  const parts = value.split(',');
+  if (normalizeSource(value)?.kind === 'file' &&
+      !parts.every((part) => /\.md$/i.test(part.trim()) && normalizeSource(part)?.kind === 'file')) {
+    return [value];
+  }
+  return parts;
+}
+
+function normalizeSource(raw: string): PageSource | null {
   const value = raw.trim();
-  if (value.includes('\\') || value.includes(':') || value.includes('\0')) return null;
-  const relative = value.startsWith('.cowiki/sources/')
-    ? value.slice('.cowiki/sources/'.length)
-    : value.startsWith('sources/')
-      ? value.slice('sources/'.length)
-      : value;
-  if (!relative.toLowerCase().endsWith('.md')) return null;
-  const parts = relative.split('/');
-  if (parts.some((part) => !part || part === '.' || part === '..' || part.startsWith('.'))) return null;
-  return `.cowiki/sources/${parts.join('/')}`;
+  if (!value || value.includes('\0')) return null;
+
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const parsed = new URL(value);
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password) {
+        return { kind: 'url', url: parsed.toString() };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  if (value.includes('\\') || value.includes(':') || value.startsWith('/')) return null;
+  const parts = value.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..')) return null;
+  // Reject hidden dot-segments unless explicitly referencing `.cowiki/sources/...`.
+  const isCowikiSource = parts.length >= 3 && parts[0] === '.cowiki' && parts[1] === 'sources';
+  const checkParts = isCowikiSource ? parts.slice(2) : parts;
+  if (checkParts.some((part) => part.startsWith('.'))) return null;
+
+  return { kind: 'file', path: parts.join('/') };
 }

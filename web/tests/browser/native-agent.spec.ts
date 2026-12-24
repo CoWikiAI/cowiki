@@ -211,18 +211,23 @@ test('a narrow panel fits and its toggle moves into the panel, taking no top bar
   await expect(page.locator('article')).toContainText('Welcome');
   // Retrying assertions, not one-off counts: the top bar's buttons can settle
   // after the page text on a slow runner.
-  const topBar = page.locator('.app-header-actions').getByRole('button');
-  // Space status, comments and the Agent toggle.
-  await expect(topBar).toHaveCount(3);
-  await expect(page.locator('.app-header-actions').getByRole('button', { name: 'Agent', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Agent', exact: true }).click();
+  const actions = page.locator('.app-header-actions');
+  const topBar = actions.getByRole('button');
+  const pageInfo = actions.getByRole('button', { name: 'Page info' });
+  const agent = actions.getByRole('button', { name: 'Agent', exact: true });
+  await expect(pageInfo).toBeVisible();
+  await expect(actions.getByRole('button', { name: 'Comments' })).toBeVisible();
+  await expect(agent).toBeVisible();
+  const closedCount = await topBar.count();
+  await agent.click();
   const panel = page.locator('aside[aria-label="Agent"]');
   await expect(panel.getByRole('textbox', { name: 'Message agent' })).toBeVisible();
   await expect(panel.getByText(/Codex 0\.166\.0 is ready/)).toBeVisible();
   await shot(page, 'new-task-320');
   // Opened and closed from the same corner: the top bar loses its toggle and gains nothing.
   await expect(page.getByRole('button', { name: 'Agent', exact: true })).toHaveCount(0);
-  await expect(topBar).toHaveCount(2);
+  await expect(pageInfo).toBeVisible();
+  await expect(topBar).toHaveCount(closedCount - 1);
   await panel.getByRole('button', { name: 'Close agent panel' }).click();
   await expect(page.getByRole('button', { name: 'Agent', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Agent', exact: true }).click();

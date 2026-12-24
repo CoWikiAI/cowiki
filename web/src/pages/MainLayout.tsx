@@ -5,7 +5,7 @@ import { useNavigate, useLocation, useNavigationType } from 'react-router-dom';
 import {
   Bot,
   FolderOpen, PanelLeft, MessageSquare, HardDrive, FolderInput, Cloud, UserPlus, ChevronLeft,
-  ExternalLink, BookMarked,
+  ExternalLink, BookMarked, Info,
 } from 'lucide-react';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
@@ -50,6 +50,7 @@ import { LinksView } from '../components/views/LinksView';
 import { PageEditor, type PageEditorHandle } from '../components/PageEditor';
 import { PageByline } from '../components/PageByline';
 import { PageReader } from '../components/PageReader';
+import { PageInfoHeaderToggle } from '../components/PageLineage';
 import { CloudNotificationsPage } from '../cloud/CloudNotificationsPage';
 import { CommentsProvider, CommentsPanel, CommentsHeaderToggle, commentMarkdownComponents } from '../components/PageCommentsLayer';
 import { C } from '@/lib/design';
@@ -417,6 +418,7 @@ export function MainLayout() {
   const readerTargetSeq = useRef(0);
   // The comments button pressed while editing: back to reading with the panel open.
   const [commentsAfterEdit, setCommentsAfterEdit] = useState(false);
+  const [infoAfterEdit, setInfoAfterEdit] = useState(false);
   // Tree path ops (rename/delete of pages & folders on the draft branch)
   const [pathOp, setPathOp] = useState<
     | { kind: 'rename'; path: string; isFolder: boolean; title: string; value: string }
@@ -1639,12 +1641,13 @@ export function MainLayout() {
   };
 
   // Leave edit mode; flush any pending save first, then pull the saved page so the read view is fresh.
-  const handleDoneEditing = async (options?: { openComments?: boolean }): Promise<boolean> => {
+  const handleDoneEditing = async (options?: { openComments?: boolean; openInfo?: boolean }): Promise<boolean> => {
     if (pageEditorRef.current && !(await pageEditorRef.current.flush())) return false;
     if (activeView?.kind === 'page') {
       setReaderScroll({ path: activeView.path ?? '', top: pageEditorRef.current?.scrollTop() ?? 0 });
     }
     if (options?.openComments) setCommentsAfterEdit(true);
+    if (options?.openInfo) setInfoAfterEdit(true);
     setEditingPage(false);
     if (!activeWorkspace || activeView?.kind !== 'page') return true;
     try {
@@ -1831,6 +1834,14 @@ export function MainLayout() {
     : versionSelection.kind === 'agent'
       ? agentPageDiff?.new_content === null
       : false;
+  const activePageLineage = useMemo(() => (
+    activeView?.kind === 'page' && activeView.content
+      ? pageLineage(
+          viewedPageBody,
+          versionSelection.kind === 'working' ? activeView.content.provenance : undefined,
+        )
+      : null
+  ), [activeView, viewedPageBody, versionSelection.kind]);
   const readonlyVersionLabel = versionSelection.kind === 'upstream'
     ? t('Viewing upstream “main”')
     : versionSelection.kind === 'agent'
@@ -1993,6 +2004,7 @@ export function MainLayout() {
               store={commentStore}
               pageSlug={commentPageSlug}
               openPanel={commentsAfterEdit}
+              openLineage={infoAfterEdit}
               source={commentSource}
               articleRef={articleRef}
             >
@@ -2078,6 +2090,27 @@ export function MainLayout() {
                   >
                     <MessageSquare size={15} />
                   </button>
+                )}
+
+                {/* Page info (document commits + declared frontmatter sources) */}
+                {!isHtmlPage && activeTab === 'wiki' && activeView?.kind === 'page' && activePageLineage && !viewedPageMissing && (
+                  editingPage && canEditInline ? (
+                    <button
+                      type="button"
+                      aria-label={t('Page info')}
+                      title={t('Back to reading and show page info')}
+                      onClick={() => { void handleDoneEditing({ openInfo: true }); }}
+                      className="hover:bg-bg-hover"
+                      style={{ ...headerBtnStyle, width: 30, height: 28, justifyContent: 'center', padding: 0, color: C.ink2, background: undefined }}
+                    >
+                      <Info size={15} />
+                    </button>
+                  ) : (
+                    <PageInfoHeaderToggle
+                      sourceCount={activePageLineage.sources.length}
+                      style={headerBtnStyle}
+                    />
+                  )
                 )}
 
                 {/* Opens the Agent sidebar; once open, the sidebar's own header closes it from the same corner. */}
@@ -2324,15 +2357,23 @@ export function MainLayout() {
                     key={(activeWorkspace?.slug ?? '') + ':' + (activeView.path ?? activeView.slug) + ':' + versionSelection.kind}
                     articleRef={articleRef}
                     body={obsidianToReaderMarkdown(renderBody(viewedPageBody))}
-                    lineage={pageLineage(
-                      viewedPageBody,
-                      versionSelection.kind === 'working' ? activeView.content.provenance : undefined,
-                    )}
-                    onOpenSource={(path) => {
-                      if (activeWorkspace) void selectSource(activeWorkspace, sourceFilename(path));
+                    lineage={activePageLineage ?? undefined}
+                    onOpenFile={(path) => {
+                      if (!activeWorkspace) return;
+                      if (path.startsWith('.cowiki/sources/')) {
+                        void selectSource(activeWorkspace, sourceFilename(path));
+                      } else if (/\.md$/i.test(path)) {
+                        void selectPage(activeWorkspace, conceptIdFromPath(path), path);
+                      }
                     }}
                     loadSource={versionSelection.kind === 'working' && activeWorkspace
-                      ? (path) => getSource(activeWorkspace.slug, sourceFilename(path))
+                      ? async (path) => {
+                          if (path.startsWith('.cowiki/sources/')) {
+                            return getSource(activeWorkspace.slug, sourceFilename(path));
+                          }
+                          const page = await getPage(conceptIdFromPath(path), userBranch, activeWorkspace.slug, 'wiki');
+                          return { title: page.title, content: page.body };
+                        }
                       : undefined}
                     markdownComponents={READER_COMPONENTS}
                     byline={versionSelection.kind === 'working' ? {
@@ -2355,6 +2396,7 @@ export function MainLayout() {
                       const cursor = click ? sourceOffsetForClick(body, click) ?? body.length : body.length;
                       setEditStart({ path: activeView.path ?? '', cursor, top: Math.max(0, top) });
                       setCommentsAfterEdit(false);
+                      setInfoAfterEdit(false);
                       setEditingPage(true);
                     } : undefined}
                   />
