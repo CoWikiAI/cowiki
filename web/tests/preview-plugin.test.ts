@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_JOURNAL_CONFIG } from '../src/lib/journal.ts';
 import { tasksFromSources } from '../src/lib/tasks.ts';
-import { previewBlocks, restorePlugins, validatePlugin } from '../src/plugins/preview-plugin.ts';
+import { previewBlocks, previewSummary, restorePlugins, validatePlugin } from '../src/plugins/preview-plugin.ts';
 
 const block = { type: 'tasks', status: 'done', completed: 'today', groupBy: 'source' };
 const entry = { id: 'list', label: 'List', title: 'Notes', blocks: [block] };
@@ -44,4 +44,17 @@ test('preview follows Tasks journal fallback and local ISO weeks across New Year
   assert.deepEqual([...groups[0].values()], [[{ path: 'journal/2027-01-01.md', line: 1, text: 'Logseq', date: '2027-01-01' }]]);
   assert.deepEqual([...groups[1].keys()], ['2027-01-01', '2026-12-28']);
   assert.equal(groups[2].get('')?.[0].text, 'Next');
+});
+
+test('a multi-block preview counts distinct notes and source lines, including undated tasks', () => {
+  const tasks = tasksFromSources([
+    { path: 'A.md', content: '- DOING Review\n- TODO Publish' },
+    { path: 'B.md', content: '- [ ] Publish' },
+  ], DEFAULT_JOURNAL_CONFIG);
+  const todo = { type: 'tasks', status: 'todo' };
+  const plugin = validatePlugin({ ...manifest, entry: { ...entry, blocks: [
+    { type: 'tasks', status: 'doing' }, todo, { ...todo, groupBy: 'source' },
+  ] } });
+  assert.deepEqual(previewSummary(previewBlocks(plugin, tasks, new Date())), { count: 3, notes: 2 });
+  assert.deepEqual(previewSummary(previewBlocks(plugin, [], new Date())), { count: 0, notes: 0 });
 });

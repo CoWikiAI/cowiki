@@ -254,6 +254,11 @@ async function openLocalPlugins(page: Page) {
   await page.getByRole('button', { name: 'Local plugins', exact: true }).click();
 }
 
+async function grantTaskAccess(page: Page) {
+  await page.getByRole('switch').click();
+  await page.getByRole('button', { name: 'Allow task reading and enable' }).click();
+}
+
 const previewPlugin = {
   id: 'test.notes', version: '1.0.0', api: 0, permissions: ['tasks.read'],
   entry: { id: 'show', label: 'Read list', title: 'Finished', blocks: [
@@ -275,7 +280,7 @@ test('a read-only preview needs a grant per Space and a new grant after replacem
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const action = button('Read list');
   const dialog = page.getByRole('dialog');
-  const enable = button('Allow task reading and enable');
+  const toggle = page.getByRole('switch');
   await page.goto(origin + '/personal/Welcome');
   await expect(page.locator('article')).toContainText('Monday');
   await expect(action).toHaveCount(0);
@@ -286,11 +291,20 @@ test('a read-only preview needs a grant per Space and a new grant after replacem
   await expect(dialog).toContainText('This client supports API 0');
   await choosePlugin(page);
   await button('Install without enabling').click();
+  await expect(toggle).not.toBeChecked();
+  await expect(dialog).toContainText('Review this week’s completed tasks by day');
+  await toggle.press('Space');
+  await expect(dialog).toContainText('Personal');
+  await expect(dialog).toContainText('test.notes · v1.0.0');
+  await expect(button('Cancel')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(toggle).toBeFocused();
+  await expect(toggle).not.toBeChecked();
   await page.keyboard.press('Escape');
   await expect(action).toHaveCount(0);
   expect(state.calls.local_list_task_sources ?? 0).toBe(readsBeforeInstall);
   await openLocalPlugins(page);
-  await enable.click();
+  await grantTaskAccess(page);
   await page.keyboard.press('Escape');
   await page.reload();
   await expect(action).toBeVisible();
@@ -302,7 +316,15 @@ test('a read-only preview needs a grant per Space and a new grant after replacem
     await expect(dialog).not.toContainText(/Earlier|Pending/);
     await expect(dialog).toContainText('<img src=x>');
     await expect(dialog.locator('input, img')).toHaveCount(0);
-    if (!run) await page.keyboard.press('Escape');
+    if (!run) {
+      await page.keyboard.press('ArrowDown');
+      await expect(dialog.getByRole('button', { name: /Sunday/ })).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await expect(dialog.getByRole('button', { name: /Monday.*Welcome.md.*Line 2/ })).toBeFocused();
+      await page.keyboard.press('ArrowUp');
+      await expect(dialog.getByRole('button', { name: /Sunday/ })).toBeFocused();
+      await page.keyboard.press('Escape');
+    }
   }
   await dialog.getByRole('button', { name: /Monday.*Welcome.md.*Line 2/ }).click();
   await expect(dialog).toHaveCount(0);
@@ -310,7 +332,7 @@ test('a read-only preview needs a grant per Space and a new grant after replacem
   await button('W').click();
   await expect(action).toHaveCount(0);
   await openLocalPlugins(page);
-  await enable.click();
+  await grantTaskAccess(page);
   await page.keyboard.press('Escape');
   await action.click();
   await expect(dialog).toContainText('No tasks here.');
@@ -321,9 +343,13 @@ test('a read-only preview needs a grant per Space and a new grant after replacem
   await openLocalPlugins(page);
   await choosePlugin(page, { ...previewPlugin, version: '1.1.0', entry: { ...previewPlugin.entry, title: 'Updated' } });
   await button('Replace and revoke all grants').click();
-  await enable.click();
-  await page.keyboard.press('Escape');
-  await action.click();
+  await expect(toggle).not.toBeChecked();
+  await grantTaskAccess(page);
+  await button('Manage Updated').click();
+  await expect(dialog).toContainText('test.notes · v1.1.0');
+  await expect(dialog.getByRole('heading', { name: 'Updated' })).toBeFocused();
+  await button('Open preview').click();
+  await expect(dialog.getByRole('button', { name: /Monday/ })).toBeVisible();
   await expect(dialog).toContainText('Updated');
   await page.keyboard.press('Escape');
   await button('W').click();
@@ -331,12 +357,20 @@ test('a read-only preview needs a grant per Space and a new grant after replacem
   await button('P').click();
   await expect(action).toBeVisible();
   await openLocalPlugins(page);
-  await button('Disable').click();
+  await page.getByRole('switch').click();
   await page.keyboard.press('Escape');
   await expect(action).toHaveCount(0);
   await openLocalPlugins(page);
-  await enable.click();
+  await grantTaskAccess(page);
+  await button('Manage Updated').click();
   await button('Uninstall').click();
+  await expect(dialog).toContainText('Remove test.notes from every Space on this device?');
+  await expect(button('Cancel')).toBeFocused();
+  await button('Cancel').click();
+  await expect(toggle).toBeChecked();
+  await button('Manage Updated').click();
+  await button('Uninstall').click();
+  await button('Confirm uninstall').click();
   await page.keyboard.press('Escape');
   await page.reload();
   await expect(journalsButton(page)).toBeVisible();
@@ -345,6 +379,27 @@ test('a read-only preview needs a grant per Space and a new grant after replacem
   await expect(action).toHaveCount(0);
   expect(state.files.get('Welcome')).toBe(original);
   expect(state.calls.local_write_page ?? 0).toBe(0);
+  expect(state.calls.local_write_space_config ?? 0).toBe(0);
+});
+
+test('same-title plugins stay distinct and preview cannot discard a Space draft', async ({ page }) => {
+  const state = await desktop(page, { allModules: true });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await page.goto(origin + '/personal/Welcome');
+  await openModulesSettings(page);
+  await page.getByRole('checkbox', { name: /^Flashcards/ }).uncheck();
+  await button('Local plugins').click();
+  await choosePlugin(page);
+  await button('Install without enabling').click();
+  await grantTaskAccess(page);
+  await choosePlugin(page, { ...previewPlugin, id: 'other.notes' });
+  await button('Install without enabling').click();
+  await expect(page.getByRole('switch', { name: /test.notes/ })).toBeChecked();
+  await expect(page.getByRole('switch', { name: /other.notes/ })).not.toBeChecked();
+  await button('Manage Finished · test.notes').click();
+  await expect(button('Open preview')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(button('Save')).toBeVisible();
   expect(state.calls.local_write_space_config ?? 0).toBe(0);
 });
 
@@ -365,7 +420,7 @@ for (const change of ['switch away and back', 'disable and re-enable']) test('dr
   await choosePlugin(page);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await button('Install without enabling').click();
-  await button('Allow task reading and enable').click();
+  await grantTaskAccess(page);
   await page.keyboard.press('Escape');
   try {
     held = true;
@@ -377,8 +432,8 @@ for (const change of ['switch away and back', 'disable and re-enable']) test('dr
       await button('P').click();
     } else {
       await openLocalPlugins(page);
-      await button('Disable').click();
-      await button('Allow task reading and enable').click();
+      await page.getByRole('switch').click();
+      await grantTaskAccess(page);
       await page.keyboard.press('Escape');
     }
     await expect(button('Read list')).toBeVisible();

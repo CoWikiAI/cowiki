@@ -101,3 +101,22 @@ export function previewBlocks(plugin: PreviewPlugin, tasks: TaskItem[], now: Dat
     return { type: block.type, status: block.status, groupBy: block.groupBy, range, count: rows.length, groups };
   });
 }
+
+// A plugin can show the same task in several blocks. Count its source line once.
+export function previewSummary(blocks: ReturnType<typeof previewBlocks>) {
+  const lists = blocks.filter(b => b.type === 'tasks');
+  if (lists.length === 1 && lists[0].range) {
+    return { range: lists[0].range, count: lists[0].count };
+  }
+  const notes = new Set<string>();
+  const tasks = new Set<string>();
+  for (const list of lists) {
+    for (const rows of list.groups.values()) {
+      for (const row of rows) {
+        notes.add(row.path);
+        tasks.add(row.path + ':' + row.line);
+      }
+    }
+  }
+  return { notes: notes.size, count: tasks.size };
+}

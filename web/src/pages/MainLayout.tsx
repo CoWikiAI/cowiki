@@ -2735,7 +2735,10 @@ export function MainLayout() {
           name: activeWorkspace.name,
           features: activeFeatures,
           plugins: BUILTIN_PLUGINS,
-          localPlugins: previews.settings,
+          localPlugins: canLeave => previews.settings(canLeave ? id => {
+            setSettingsOpen(false);
+            void dispatchPluginAction(id);
+          } : undefined),
           ready: activeFeaturesReady,
           configurationError: featureLoadErrors[activeWorkspace.id],
           place: { label: workspaceContext.label, detail: workspaceContext.detail, action: desktop ? spaceCloudAction : null },

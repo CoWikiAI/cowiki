@@ -20,10 +20,12 @@ CoWiki. The file is both the source and the installable package. No build,
 SDK, account, network access or edits to CoWiki are needed.
 
 Save this as `finished.json`. Open a local Space in the desktop client.
-Choose **Settings → Local plugins → Choose plugin file**. Check the ID,
+Choose **Settings → Local plugins → Add plugin**. Choose the file and check the ID,
 version and permission, then choose **Install without enabling**.
-Select **Allow task reading and enable** in that Space. Click **Finished
-today** in the sidebar to run `example.finished:show`.
+Turn on **Daily wrap-up** and confirm **Allow task reading and enable**
+in that Space. Click **Finished today** in the sidebar to run
+`example.finished:show`. Click the plugin name or **…** in Settings to
+review its ID, version, sidebar command and access, or to uninstall it.
 
 ```json
 {
@@ -87,6 +89,6 @@ blocks. Leaving out the date filter keeps undated tasks visible.
   Grants are keyed by Space ID and local folder. Nothing scans a cloned or
   synced Space for plugins. Switching Spaces invalidates the previous request,
   even on a quick return. No plugin listeners run in the background.
-- **Disable** revokes access here. Replacing the same ID or uninstalling it
+- Switching off a plugin revokes access here. Replacing the same ID or uninstalling it
   removes all its grants on this device. The sidebar and preview follow the
   remaining grants immediately. Clearing local app storage removes installations.
