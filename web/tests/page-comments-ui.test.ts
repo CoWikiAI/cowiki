@@ -75,12 +75,13 @@ test('desktop embeds the Cloud mention inbox without a second shell and updates 
   const container = document.getElementById('root')!;
   const root = createRoot(container);
   const session = { baseUrl: 'https://cloud.example', apiKey: 'test-key', userId: '11111111-1111-4111-8111-111111111111', userName: 'Reader' };
-  const notification = { id: 'mention-1', spaceId: '22222222-2222-4222-8222-222222222222', spaceName: 'Team', pagePath: 'wiki/meeting.md', commentId: 'comment-1', actorHandle: 'reviewer', commentBody: 'Please check this note', read: false, createdAt: '2026-09-12T01:00:00Z' };
+  const notification = { id: 'mention-1', kind: 'mention', spaceId: '22222222-2222-4222-8222-222222222222', spaceName: 'Team', spaceSlug: 'team', pagePath: 'wiki/meeting.md', commentId: 'comment-1', actorId: '33333333-3333-4333-8333-333333333333', actorHandle: 'reviewer', actorName: 'Reviewer', actorAvatarUrl: null, commentBody: 'Please check this note', read: false, createdAt: '2026-09-12T01:00:00Z' };
+  const taskNotification = { id: 'task-1', kind: 'task_assigned', spaceId: '22222222-2222-4222-8222-222222222222', spaceName: 'Team', spaceSlug: 'team', pagePath: 'wiki/plan.md', commentId: null, actorId: '33333333-3333-4333-8333-333333333333', actorHandle: 'alice', actorName: 'Alice', actorAvatarUrl: null, commentBody: 'Ship Thin Cloud', read: true, createdAt: '2026-09-12T01:05:00Z' };
   const requests: Array<{ url: string; method: string; body: unknown }> = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     requests.push({ url: String(url), method: options?.method ?? 'GET', body: options?.body });
-    return new Response(JSON.stringify(String(url).endsWith('/notifications') ? [notification] : []), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return new Response(JSON.stringify(String(url).endsWith('/notifications') ? [notification, taskNotification] : []), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
   let unread = -1;
   try {
@@ -90,6 +91,8 @@ test('desktop embeds the Cloud mention inbox without a second shell and updates 
     )));
     assert.match(container.textContent ?? '', /@reviewer mentioned you in Team/);
     assert.match(container.textContent ?? '', /Please check this note/);
+    assert.match(container.textContent ?? '', /@alice assigned you a task in Team/);
+    assert.match(container.textContent ?? '', /Ship Thin Cloud/);
     assert.equal(unread, 1, 'desktop badge receives the same inbox unread count');
     assert.equal(container.querySelector('.h-screen'), null, 'an embedded inbox must not add another full-screen rail');
     const mention = Array.from(container.querySelectorAll('button')).find((el) => el.textContent?.includes('Please check this note'))!;
@@ -193,6 +196,48 @@ test('reply submission is single-flight, preserves failed drafts and exposes men
     await act(async () => button('Cancel').click());
     await act(async () => button('Resolve').click());
     assert.match(container.textContent ?? '', /Resolve failed: offline/);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+  }
+});
+
+test('useCloudUnreadCount refreshes on mount and window focus without polling when hidden', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost' });
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, Node: dom.window.Node, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import('react-dom/client');
+  const { useCloudUnreadCount } = await vite.ssrLoadModule('/src/cloud/useCloudUnreadCount.ts');
+  const container = document.getElementById('root')!;
+  const root = createRoot(container);
+  let calls = 0;
+  let nextCount = 1;
+  const fakeClient = {
+    notificationUnreadCount: async () => {
+      calls += 1;
+      return { count: nextCount };
+    },
+  };
+  function Probe() {
+    const [unread] = useCloudUnreadCount(fakeClient, 0);
+    return React.createElement('span', { id: 'badge' }, String(unread));
+  }
+  try {
+    await act(async () => root.render(React.createElement(Probe)));
+    assert.equal(calls, 1);
+    assert.equal(container.textContent, '1');
+
+    nextCount = 3;
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event('focus'));
+    });
+    assert.equal(calls, 2);
+    assert.equal(container.textContent, '3');
+
+    Object.defineProperty(dom.window.document, 'visibilityState', { value: 'hidden', configurable: true });
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event('focus'));
+    });
+    assert.equal(calls, 2, 'hidden windows skip background notification refreshes');
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

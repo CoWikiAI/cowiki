@@ -52,6 +52,8 @@ import { PageByline } from '../components/PageByline';
 import { PageReader } from '../components/PageReader';
 import { PageInfoHeaderToggle } from '../components/PageLineage';
 import { CloudNotificationsPage } from '../cloud/CloudNotificationsPage';
+import { cloudSpaceRoute } from '../cloud/routes';
+import { useCloudUnreadCount } from '../cloud/useCloudUnreadCount';
 import { CommentsProvider, CommentsPanel, CommentsHeaderToggle, commentMarkdownComponents } from '../components/PageCommentsLayer';
 import { C } from '@/lib/design';
 import { useI18n } from '@/lib/I18nContext';
@@ -100,6 +102,8 @@ import { createCloudClient } from '@/cloud/client';
 import { cloudPageCommentStore, desktopPageCommentStore } from '@/lib/page-comment-store';
 import { openExternalUrl } from '@/external-links';
 import { TasksView } from '../components/views/TasksView';
+import { useTaskPeople } from '../components/views/useTaskPeople';
+import type { MemberMentionSource } from '../components/editor/memberMention';
 import { FlashcardsView } from '../components/views/FlashcardsView';
 import { JournalDay, JournalsView } from '../components/views/JournalsView';
 import { JournalCalendar } from '../components/views/JournalCalendar';
@@ -210,7 +214,6 @@ export function MainLayout() {
   const [spaceSources, setSpaceSources] = useState<Record<string, SourceItem[]>>({});
   const [activeView, setActiveView] = useState<ActiveView>(null);
   const [activeWorkspace, setActiveWorkspace] = useState<Workspace | null>(null);
-  const [notifUnread, setNotifUnread] = useState(0);
   const articleRef = useRef<HTMLElement>(null);
   const pageEditorRef = useRef<PageEditorHandle>(null);
   const journalFlushes = useRef(new Set<() => Promise<boolean>>());
@@ -448,15 +451,7 @@ export function MainLayout() {
     () => cloudSession ? createCloudClient(cloudSession) : null,
     [cloudSession],
   );
-  // Cross-space Cloud unread badge for the rail; refreshed when opening the inbox.
-  useEffect(() => {
-    if (!cloudClient) return;
-    let cancelled = false;
-    cloudClient.notificationUnreadCount()
-      .then((res) => { if (!cancelled) setNotifUnread(res.count); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [cloudClient]);
+  const [notifUnread, setNotifUnread] = useCloudUnreadCount(cloudClient);
   const [commentCloudSpace, setCommentCloudSpace] = useState<{ slug: string; id: string | null } | null>(null);
 
   useEffect(() => {
@@ -1575,6 +1570,14 @@ export function MainLayout() {
     return null;
   }, [activeWorkspace, cloudClient, cloudSession, commentCloudSpace, desktop]);
 
+  const cloudDirectory = commentStore?.scope === 'cloud' ? commentStore : undefined;
+  const spacePeople = useTaskPeople(cloudDirectory);
+  const getMentionSource = useCallback((): MemberMentionSource | null => (
+    spacePeople.linked
+      ? { members: spacePeople.members, currentUserHandle: spacePeople.me }
+      : null
+  ), [spacePeople.linked, spacePeople.me, spacePeople.members]);
+
   // Execute a pending rename/delete from the tree menus.
   const handlePathOp = async () => {
     if (!pathOp || !activeWorkspace) return;
@@ -2180,6 +2183,22 @@ export function MainLayout() {
                     onSignOut={handleLogout}
                     embedded
                     onUnreadChange={setNotifUnread}
+                    onOpenNotification={(notification) => {
+                      if (
+                        desktop
+                        && activeWorkspace
+                        && commentCloudSpace?.slug === activeWorkspace.slug
+                        && commentCloudSpace.id === notification.spaceId
+                      ) {
+                        void selectPage(
+                          activeWorkspace,
+                          conceptIdFromPath(notification.pagePath),
+                          notification.pagePath,
+                        );
+                        return;
+                      }
+                      navigate(cloudSpaceRoute(notification.spaceId, 'wiki', notification.pagePath));
+                    }}
                   />
                 ) : null
 
@@ -2346,6 +2365,7 @@ export function MainLayout() {
                     onWikilink={(target) => { void openWikilink(target); }}
                     loadImage={canReadAssets ? loadAssetUrl : undefined}
                     getPageSlugs={() => (activeWorkspace ? collectSlugs(spacePages[activeWorkspace.id] || []) : [])}
+                    getMentionSource={getMentionSource}
                   />
                 ) : (
                   // Fill the content box edge-to-edge: the doc scrolls on the left
@@ -2420,6 +2440,7 @@ export function MainLayout() {
                     onWikilink={(target) => { void openWikilink(target); }}
                     loadAsset={canReadAssets ? loadAssetFrom : undefined}
                     getPageSlugs={() => collectSlugs(spacePages[activeWorkspace.id] || [])}
+                    getMentionSource={getMentionSource}
                   />
                   </div>
                 </div>
@@ -2444,6 +2465,7 @@ export function MainLayout() {
                           onFinishEdit={() => setHomeRefreshTick((tick) => tick + 1)}
                           loadAsset={canReadAssets ? loadAssetFrom : undefined}
                           getPageSlugs={() => collectSlugs(spacePages[activeWorkspace.id] || [])}
+                          getMentionSource={getMentionSource}
                         />
                       )}
                       recent={activeLocal ? (recent?.spaceSlug === activeWorkspace.slug ? recent.pages : []) : null}

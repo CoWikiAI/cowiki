@@ -10,6 +10,8 @@ import { CALLOUT_LINE, CALLOUT_SEP, calloutOf } from './callouts.ts';
 
 /** Fragment prefix react-markdown keeps; the reader turns it into navigation. */
 export const WIKILINK_HREF_PREFIX = '#cowiki-wiki:';
+/** Fragment prefix react-markdown keeps for rendered task assignee badges. */
+export const ASSIGNEE_HREF_PREFIX = '#cowiki-assignee:';
 
 export function wikilinkHref(target: string): string {
   return `${WIKILINK_HREF_PREFIX}${encodeURIComponent(target)}`;
@@ -24,6 +26,12 @@ export function wikilinkFromHref(href: string | undefined | null): string | null
   }
 }
 
+export function assigneeFromHref(href: string | undefined | null): string | null {
+  if (!href || !href.startsWith(ASSIGNEE_HREF_PREFIX)) return null;
+  const handle = href.slice(ASSIGNEE_HREF_PREFIX.length);
+  return /^[a-z0-9][a-z0-9_-]{0,38}$/i.test(handle) ? handle.toLowerCase() : null;
+}
+
 function escapeLabel(value: string): string {
   return value.replace(/([\\[\]*_`])/g, '\\$1');
 }
@@ -33,7 +41,15 @@ function angleTarget(value: string): string {
 }
 
 function convertInline(segment: string): string {
-  let text = segment.replace(/%%.*?%%/g, '').replace(/\{\{cloze:?\s+(.*?)\}\}/g, '==$1==');
+  let text = segment
+    .replace(/%%.*?%%/g, '')
+    .replace(/[ \t]?<!-- cowiki-task:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12} -->/gi, '')
+    .replace(/(^|[ \t])\[assigned-by::[ \t]*@[a-z0-9][a-z0-9_-]{0,38}\](?=[ \t]|$)/gi, '')
+    .replace(
+      /(^|[ \t])\[assignee::[ \t]*@([a-z0-9][a-z0-9_-]{0,38})\](?=[ \t]|$)/gi,
+      (_m, lead: string, handle: string) => `${lead}[@${handle.toLowerCase()}](${ASSIGNEE_HREF_PREFIX}${handle.toLowerCase()})`,
+    )
+    .replace(/\{\{cloze:?\s+(.*?)\}\}/g, '==$1==');
   text = text.replace(/(!?)\[\[([^\]\n]+?)\]\]/g, (_match, bang: string, inner: string) => {
     const target = parseWikilink(inner);
     const page = target.page;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  assigneeFromHref,
   obsidianToReaderMarkdown,
   renderedLineOffset,
   wikilinkFromHref,
@@ -83,4 +84,17 @@ test('Logseq card properties are hidden and cloze text is shown', () => {
     '  - answer',
     'status:: draft',
   ].join('\n'));
+});
+
+test('task assignment metadata renders as a clean assignee badge and hides bookkeeping fields', () => {
+  const line = '- [ ] Ship Thin Cloud [assignee:: @bob] [assigned-by:: @alice] <!-- cowiki-task:11111111-1111-4111-8111-111111111111 -->';
+  const rendered = obsidianToReaderMarkdown(line);
+  assert.equal(rendered, '- [ ] Ship Thin Cloud [@bob](#cowiki-assignee:bob)');
+  assert.equal(assigneeFromHref('#cowiki-assignee:bob'), 'bob');
+  assert.equal(assigneeFromHref('#cowiki-assignee:bad/handle'), null);
+  // Inline code stays untouched.
+  assert.equal(
+    obsidianToReaderMarkdown('Use `[assignee:: @bob] [assigned-by:: @alice]` literally.'),
+    'Use `[assignee:: @bob] [assigned-by:: @alice]` literally.',
+  );
 });

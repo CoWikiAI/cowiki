@@ -106,13 +106,15 @@ export interface CreateCloudComment {
   parentId?: string;
 }
 
+export type CloudNotificationKind = 'mention' | 'task_assigned' | 'page_mention';
+
 export interface CloudNotification {
   id: string;
-  kind: 'mention';
+  kind: CloudNotificationKind;
   spaceId: string;
   spaceName: string;
   spaceSlug: string;
-  commentId: string;
+  commentId: string | null;
   pagePath: string;
   commentBody: string;
   actorId: string;
