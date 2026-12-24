@@ -178,12 +178,6 @@ pub fn parse_metadata(content: &str) -> OkfMetadata {
             .and_then(|map| map.get(Value::String(key.into())))
             .and_then(yaml_to_bool)
     };
-    let heading = body
-        .lines()
-        .find_map(|line| line.strip_prefix("# ").map(str::trim))
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-
     let verified = bool_field("verified").unwrap_or(false);
     let trust_tier = string_field("trust_tier")
         .map(|value| value.to_lowercase())
@@ -201,7 +195,7 @@ pub fn parse_metadata(content: &str) -> OkfMetadata {
 
     OkfMetadata {
         doc_type: string_field("type").unwrap_or_else(|| "Note".to_string()),
-        title: string_field("title").or(heading),
+        title: string_field("title").or_else(|| heading_title(body)),
         description: string_field("description").or_else(|| string_field("summary")),
         tags: list_field("tags"),
         aliases: list_field("aliases"),
@@ -474,15 +468,40 @@ pub fn display_metadata(content: &str) -> (Option<String>, Option<String>) {
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     };
-    let heading = body
-        .lines()
-        .find_map(|line| line.strip_prefix("# ").map(str::trim))
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
     (
-        field("title").or(heading),
+        field("title").or_else(|| heading_title(body)),
         field("description").or_else(|| field("summary")),
     )
+}
+
+fn heading_title(body: &str) -> Option<String> {
+    first_markdown_heading(body).map(|range| body[range].to_owned())
+}
+
+/// Byte range of the first nonempty, flush-left `# ` title in a Markdown body.
+/// Use the parser to exclude code, HTML blocks and nested headings.
+pub fn first_markdown_heading(body: &str) -> Option<std::ops::Range<usize>> {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
+
+    for (event, range) in Parser::new(body).into_offset_iter() {
+        if let Event::Start(Tag::Heading {
+            level: HeadingLevel::H1,
+            ..
+        }) = event
+        {
+            if range.start != 0 && !body[..range.start].ends_with('\n') {
+                continue;
+            }
+            if let Some(text) = body[range.clone()].strip_prefix("# ") {
+                let title = text.trim();
+                if !title.is_empty() {
+                    let end = range.start + 2 + text.trim_end().len();
+                    return Some(end - title.len()..end);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn ensure_bundle(root: &Path) -> Result<(), String> {
@@ -1039,7 +1058,8 @@ fn open_existing_index(path: &Path, writable: bool) -> io::Result<std::fs::File>
     Ok(file)
 }
 
-fn read_index(path: &Path) -> io::Result<Option<String>> {
+/// Read a folder listing without following a linked index.
+pub fn read_index(path: &Path) -> io::Result<Option<String>> {
     if index_metadata(path)?.is_none() {
         return Ok(None);
     }
@@ -1145,17 +1165,29 @@ fn replace_index(path: &Path, text: &str, record_change: impl FnOnce()) -> io::R
     Ok(())
 }
 
+/// Edit an index with the same file checks and metadata handling as a refresh.
+pub fn write_index(path: &Path, text: &str) -> io::Result<()> {
+    replace_index(path, text, || {})
+}
+
 /// Reviewing a conforming draft only updates generated listings. Keep their
 /// prior text, not a Git snapshot of the entire Space, for error recovery.
 pub fn refresh_review_indexes(root: &Path) -> Result<(), String> {
-    let mut originals = Vec::new();
-    let result = refresh_progressive_indexes_with(root, |path, previous| {
-        originals.push((path.to_path_buf(), previous));
-    });
-    if let Err(mut error) = result {
-        for (path, previous) in originals.into_iter().rev() {
+    refresh_progressive_indexes_reversible(root).map(|_| ())
+}
+
+/// Listings rewritten by a refresh, with the text each one had before.
+#[derive(Default)]
+pub struct IndexChanges(Vec<(PathBuf, Option<String>)>);
+
+impl IndexChanges {
+    /// Put every listing back, newest change first. Returns what could not be
+    /// restored.
+    pub fn restore(self) -> Vec<String> {
+        let mut failures = Vec::new();
+        for (path, previous) in self.0.into_iter().rev() {
             let restored = match previous {
-                Some(text) => replace_index(&path, &text, || {}),
+                Some(text) => write_index(&path, &text),
                 None => index_metadata(&path).and_then(|metadata| {
                     if metadata.is_some() {
                         std::fs::remove_file(&path)
@@ -1165,12 +1197,28 @@ pub fn refresh_review_indexes(root: &Path) -> Result<(), String> {
                 }),
             };
             if let Err(cause) = restored {
-                error.push_str(&format!("; could not restore {}: {cause}", path.display()));
+                failures.push(format!("could not restore {}: {cause}", path.display()));
             }
+        }
+        failures
+    }
+}
+
+/// Refresh every listing. A failed refresh undoes itself; a successful one
+/// returns its changes so the caller can undo them if a later step fails.
+pub fn refresh_progressive_indexes_reversible(root: &Path) -> Result<IndexChanges, String> {
+    let mut changes = IndexChanges::default();
+    let result = refresh_progressive_indexes_with(root, |path, previous| {
+        changes.0.push((path.to_path_buf(), previous));
+    });
+    if let Err(mut error) = result {
+        for failure in changes.restore() {
+            error.push_str("; ");
+            error.push_str(&failure);
         }
         return Err(error);
     }
-    Ok(())
+    Ok(changes)
 }
 
 fn refresh_progressive_indexes_with(
@@ -2176,6 +2224,20 @@ fn escape_target(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_ignore_code_and_use_the_first_real_h1() {
+        for code in [
+            "```sh\n# install dependencies\nnpm ci\n```",
+            "~~~~\n~~~\n# comment\n~~~~",
+        ] {
+            assert_eq!(display_metadata(code).0, None);
+            assert_eq!(parse_metadata(code).title, None);
+            let body = format!("{code}\n\n## Section\n\n# Real title\n# Next\n");
+            assert_eq!(display_metadata(&body).0.as_deref(), Some("Real title"));
+            assert_eq!(parse_metadata(&body).title.as_deref(), Some("Real title"));
+        }
+    }
 
     #[test]
     #[cfg(target_os = "macos")]
