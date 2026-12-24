@@ -1,7 +1,8 @@
 # Trusted built-in plugins
 
-Daily Notes is the first built-in contribution. Tasks, Flashcards and drawing
-remain existing application features; this change does not migrate them.
+Daily Notes, Tasks and Flashcards contribute their Space switches and sidebar
+views through the same registry. Daily Notes also supplies the Today command.
+Excalidraw remains a reader for drawing files.
 
 ## The boundary
 
@@ -12,12 +13,10 @@ no marketplace, external-code loading, permission UI or sandbox promise here.
 This is an internal application boundary, not an isolation boundary against
 malicious code bundled into the application.
 
-The host registers namespaced action IDs, rejects duplicate plugin/action IDs,
-lists actions only for a local Space whose configuration has loaded, and
-rechecks current enablement when a command is invoked. Pending/failed settings
-are not default-enabled settings. Launch hooks run at most once, after initial
-navigation/configuration, only for a root launch and an explicit device-local
-preference. Page/review deep links are not replaced.
+The host rejects duplicate plugin IDs, namespaced action IDs and view tabs.
+Views and actions become available after the local Space settings load.
+Commands check availability again at dispatch. Disabling the current view
+returns to Home. Back and Forward skip disabled views.
 
 An action receives only the current Space's page adapter: read a Markdown page,
 create a page **only if it does not exist**, refresh the tree, and open through
@@ -33,10 +32,17 @@ ordinary rerenders do not cancel it. The same guard protects the asynchronous
 read inside ordinary page opening. An already issued create-only operation cannot be
 undone, but cannot overwrite an existing note or navigate the new Space.
 
-Root startup is bound to the first visible activation even before boot navigation
-is complete. A terminal configuration failure or intentional departure consumes
-that startup opportunity. Repairing/reloading settings or choosing another Space
-does not re-arm it; an explicit Today command remains available after recovery.
+## Contributing a view
+
+A built-in can declare a `view` with a tab, display label and icon. The host
+uses the same enablement rule for the sidebar, Home counts and navigation.
+The layout still renders the React screens and manages history, including
+the current flashcard deck. Registering a view grants no page access.
+
+For example, Tasks shows the existing task screen using the `tasks` tab and
+the `features.modules.tasks` flag. It needs no command to open a page.
+Changing a label or icon only requires a change to the definition and any
+translations. A new kind of screen still needs a typed route and renderer.
 
 ## Adding another built-in
 
@@ -72,15 +78,11 @@ export const examplePlugin: BuiltinPlugin = {
 The resulting `example:open` sidebar action needs no `MainLayout` switch case,
 sidebar branch or dialog branch. Boolean `features.modules.example` settings
 round-trip without adding the ID to the legacy `ModuleId` union. The example is
-documentation/test material only; production registers Daily Notes alone.
+only used in documentation and tests.
 
-Optional `settings` contribute text field readers/updaters, a preview/help text
-and device-only preference readers/updaters to the existing dialog. Optional
-`launch` names an action and a preference predicate. Daily Notes demonstrates
-both in `daily-notes.ts`. A new persisted content/device setting needs its typed
-parser/default/storage contract; the shell still does not render plugin-owned
-fields itself. Add behavior tests, including a second definition through the
-real host and UI, before registering a new built-in.
+Optional `settings` supply text fields, a preview, help text and device-only
+preferences. See `daily-notes.ts` for a working example of text fields.
+Add a parser, defaults and storage tests for any new persisted setting.
 
 ## Existing Spaces and notes
 
@@ -91,15 +93,14 @@ and template conventions. It opens the same Markdown path each day. Creating
 a missing date page is create-only, including a concurrent-create race; an
 existing page is never rewritten by Today.
 
-Disabling Daily Notes removes Today and the launch behavior. It does **not**
-delete/convert files, hide their tree entries, or prevent ordinary Markdown
-editing. Tasks' existing “add to today” uses the shared date-page file helper
-without invoking or enabling the plugin. A missing optional template falls
-back to the usual journal body; an unreadable template is an error, not absence.
+Disabling Daily Notes hides Journals and today's entry on Home. Existing
+notes remain editable in the tree. Adding a task to today still uses the
+shared date-page helper. Disabling Tasks or Flashcards preserves Markdown
+checkboxes, `#card` lines and device-local review progress. Re-enabling a
+plugin restores its view.
 
-`openJournalOnStartup` remains in `cowiki.personal.preferences` on the device,
-not in the Space. Saving settings rereads the current Space config and applies
-only fields edited against the dialog's base. Fresh unrelated values (including
+Saving settings rereads the current Space config and applies only fields
+edited against the dialog's base. Fresh unrelated values (including
 other plugin flags), unknown keys and omitted defaults stay as they are. A
 competing edit to the same field requires reloading, and a device-only preference
 change does not rewrite the Space file.
@@ -120,6 +121,7 @@ node --experimental-strip-types --test tests/daily-plugin.test.ts tests/journal.
 npm test
 npm run lint
 npm run build
+npx playwright test daily-notes.spec.ts tasks-view.spec.ts flashcards.spec.ts back-navigation.spec.ts
 ```
 
 The Daily Notes suite uses disposable real filesystem stores, native-IPC error

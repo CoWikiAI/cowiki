@@ -1,9 +1,11 @@
+import { CalendarDays } from 'lucide-react';
 import type { BuiltinPlugin } from './host.ts';
 import { ensureDatePage } from '../lib/date-page.ts';
 import { loadLocale } from '../lib/i18n.ts';
 import { journalPagePath } from '../lib/journal.ts';
 
 export const dailyNotesPlugin: BuiltinPlugin = {
+  view: { tab: 'journals', label: 'Journals', icon: CalendarDays },
   id: 'journal', label: 'Daily journal', description: 'One page a day; today first, earlier days as you scroll.',
   enabled: (features) => features.modules.journal,
   setEnabled: (features, enabled) => ({ ...features, modules: { ...features.modules, journal: enabled } }),

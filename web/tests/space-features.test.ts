@@ -6,7 +6,6 @@ import {
   loadPersonalPreferences,
   parseSpaceFeatures,
   savePersonalPreferences,
-  visibleModules,
   withSpaceFeatures,
 } from '../src/lib/space-features.ts';
 
@@ -50,7 +49,7 @@ test('writing features keeps other Space config keys', () => {
   assert.deepEqual(parseSpaceFeatures(merged), DEFAULT_SPACE_FEATURES);
 });
 
-test('personal preferences and the modules a Space turns on', () => {
+test('personal preferences ignore legacy module overrides', () => {
   const storage = new MemoryStorage();
   let preferences = loadPersonalPreferences(storage);
   assert.deepEqual(preferences, { autoCheckpoint: true });
@@ -61,10 +60,6 @@ test('personal preferences and the modules a Space turns on', () => {
   // the journal start preference (Journals became the start page).
   storage.setItem('cowiki.personal.preferences', JSON.stringify({ openJournalOnStartup: true, hiddenModules: { a: ['tasks'] } }));
   assert.deepEqual(loadPersonalPreferences(storage), { autoCheckpoint: true });
-
-  assert.deepEqual(visibleModules(DEFAULT_SPACE_FEATURES), ['journal', 'tasks', 'flashcards']);
-  const disabled = { ...DEFAULT_SPACE_FEATURES, modules: { journal: false, tasks: true, flashcards: false } };
-  assert.deepEqual(visibleModules(disabled), ['tasks']);
 
   storage.setItem('cowiki.personal.preferences', '{broken');
   assert.deepEqual(loadPersonalPreferences(storage), { autoCheckpoint: true });

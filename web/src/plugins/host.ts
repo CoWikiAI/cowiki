@@ -1,3 +1,4 @@
+import type { LucideIcon } from 'lucide-react';
 import type { PersonalPreferences, SpaceFeatures } from '../lib/space-features.ts';
 import type { SpacePageAdapter, SpacePagePorts } from './space-pages.ts';
 import { createSpacePageAdapter, PluginUnavailableError } from './space-pages.ts';
@@ -27,7 +28,14 @@ export interface PluginPreferenceSetting {
   update: (preferences: PersonalPreferences, value: boolean) => PersonalPreferences;
 }
 
+export interface PluginView {
+  tab: 'journals' | 'tasks' | 'flashcards';
+  label: string;
+  icon: LucideIcon;
+}
+
 export interface BuiltinPlugin {
+  view?: PluginView;
   id: string;
   label: string;
   description: string;
@@ -74,10 +82,16 @@ export function createSpaceActivationTracker() {
 
 export function createPluginHost({ definitions, getSnapshot, pages, now = () => new Date() }: PluginHostOptions) {
   const plugins = new Map<string, BuiltinPlugin>();
+  const views = new Map<string, BuiltinPlugin>();
   const commands = new Map<string, { plugin: BuiltinPlugin; action: BuiltinPlugin['actions'][number] }>();
   for (const plugin of definitions) {
     if (plugins.has(plugin.id)) throw new Error(`Duplicate built-in plugin ID: ${plugin.id}`);
     plugins.set(plugin.id, plugin);
+    if (plugin.view) {
+      const { tab } = plugin.view;
+      if (views.has(tab)) throw new Error(`Duplicate built-in view: ${tab}`);
+      views.set(tab, plugin);
+    }
     for (const action of plugin.actions) {
       const id = `${plugin.id}:${action.id}`;
       if (commands.has(id)) throw new Error(`Duplicate built-in action ID: ${id}`);
@@ -107,6 +121,12 @@ export function createPluginHost({ definitions, getSnapshot, pages, now = () => 
     }
   };
   return {
+    views: (snapshot: Availability = getSnapshot()): PluginView[] =>
+      definitions.flatMap((plugin) => plugin.view && permitted(plugin, snapshot) ? [plugin.view] : []),
+    viewAvailable: (tab: string, snapshot: Availability = getSnapshot()) => {
+      const owner = views.get(tab);
+      return !owner || permitted(owner, snapshot);
+    },
     actions: (snapshot: Availability = getSnapshot()): PluginAction[] => {
       return [...commands].filter(([, { plugin }]) => permitted(plugin, snapshot))
         .map(([id, { action }]) => ({ id, label: action.label, icon: action.icon }));
