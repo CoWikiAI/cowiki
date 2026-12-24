@@ -1372,6 +1372,9 @@ impl LocalEngine {
         to: &str,
         title: Option<&str>,
     ) -> Result<usize, String> {
+        if title.is_some_and(|title| title.trim().is_empty()) {
+            return Err("name cannot be empty".to_string());
+        }
         let space = self.find_space(space_slug)?;
         okf::ensure_supported_for_write(&space.local_path)?;
         let from_rel = from.to_string();
@@ -1562,7 +1565,7 @@ impl LocalEngine {
                 .to_string_lossy()
                 .to_string()
         } else {
-            markdown_title(&body).unwrap_or_else(|| {
+            okf::display_metadata(&body).0.unwrap_or_else(|| {
                 path.file_stem()
                     .unwrap_or_default()
                     .to_string_lossy()
@@ -1873,7 +1876,7 @@ impl LocalEngine {
         let relative = safe_knowledge_relative_path(relative_path)?;
         let path = checked_space_path(&space.local_path, relative)?;
         let body = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let title = markdown_title(&body).unwrap_or_else(|| {
+        let title = okf::display_metadata(&body).0.unwrap_or_else(|| {
             path.file_stem()
                 .unwrap_or_default()
                 .to_string_lossy()
@@ -3520,10 +3523,8 @@ fn trailer_value(value: &str) -> String {
         .collect()
 }
 
-/// Reads one flat `key: value` frontmatter field, unquoting it the same
-/// way `markdown_title` unquotes `title`. Only used to compare a Source
-/// document's recorded `source_hash` against a re-import's — not a
-/// general YAML reader.
+/// Reads a flat `key: value` field for comparing a Source's recorded
+/// `source_hash` against a re-import.
 fn frontmatter_field(body: &str, key: &str) -> Option<String> {
     let prefix = format!("{key}:");
     let mut in_frontmatter = false;
@@ -3621,93 +3622,107 @@ fn retitle_renamed_item(from: &Path, to: &Path, title: Option<&str>) -> Result<(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(&new_name);
-    let updated = set_display_title(&body, new_title);
+    let updated = set_display_title(&body, new_title)?;
     if updated != body {
         std::fs::write(&document, updated).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
 
-fn set_display_title(body: &str, new_title: &str) -> String {
-    let old_title = okf::display_metadata(body).0;
-    let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
-    let mut in_frontmatter = false;
-    let mut saw_frontmatter = false;
-    let mut wrote_frontmatter_title = false;
-    let mut wrote_heading = false;
-    for (index, line) in lines.iter_mut().enumerate() {
-        if index == 0 && line.trim() == "---" {
-            in_frontmatter = true;
-            saw_frontmatter = true;
+/// Locate the value of a top-level title, including the indented lines of a
+/// literal or folded scalar. Leave the key and the final line ending in place.
+fn yaml_title_range(raw: &str) -> Option<std::ops::Range<usize>> {
+    let mut offset = 0;
+    for line in raw.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !matches!(key.trim_end(), "title" | "\"title\"" | "'title'") {
             continue;
         }
-        if in_frontmatter {
-            if line.trim() == "---" {
-                in_frontmatter = false;
-                continue;
-            }
-            if line.starts_with("title:") {
-                *line = format!("title: {}", yaml_string(new_title));
-                wrote_frontmatter_title = true;
-            }
-            continue;
-        }
-        if !wrote_heading {
-            if let Some(heading) = line.strip_prefix("# ") {
-                if old_title
-                    .as_deref()
-                    .is_none_or(|title| heading.trim() == title)
-                {
-                    *line = format!("# {new_title}");
+        let mut end = offset;
+        if value.trim_start().starts_with(['|', '>']) {
+            // Blank lines can occur inside a block. Advance the replacement
+            // end only on content lines so trailing blank lines survive.
+            for next in raw[offset..].split_inclusive('\n') {
+                offset += next.len();
+                if next.trim().is_empty() {
+                    continue;
                 }
-                wrote_heading = true;
+                if !next.starts_with(' ') {
+                    break;
+                }
+                end = offset;
             }
         }
-    }
-    if saw_frontmatter && !wrote_frontmatter_title {
-        if let Some(end) = lines
-            .iter()
-            .enumerate()
-            .skip(1)
-            .find(|(_, line)| line.trim() == "---")
-        {
-            lines.insert(end.0, format!("title: {}", yaml_string(new_title)));
-            wrote_frontmatter_title = true;
-        }
-    }
-    if !wrote_frontmatter_title && !wrote_heading {
-        if lines.first().is_some_and(|line| !line.is_empty()) {
-            lines.insert(0, String::new());
-        }
-        lines.insert(0, format!("# {new_title}"));
-    }
-    let mut updated = lines.join("\n");
-    if body.ends_with('\n') {
-        updated.push('\n');
-    }
-    updated
-}
-
-pub(crate) fn markdown_title(body: &str) -> Option<String> {
-    let mut in_frontmatter = false;
-    for (index, line) in body.lines().enumerate() {
-        if index == 0 && line.trim() == "---" {
-            in_frontmatter = true;
-            continue;
-        }
-        if in_frontmatter && line.trim() == "---" {
-            in_frontmatter = false;
-            continue;
-        }
-        if in_frontmatter {
-            if let Some(value) = line.strip_prefix("title:") {
-                return Some(value.trim().trim_matches(['\"', '\'']).to_string());
-            }
-        } else if let Some(value) = line.trim().strip_prefix("# ") {
-            return Some(value.trim().to_string());
-        }
+        let end = raw[..end].trim_end_matches(['\r', '\n']).len();
+        return Some(start + key.len() + 1..end);
     }
     None
+}
+
+fn set_display_title(source: &str, new_title: &str) -> Result<String, String> {
+    use serde_yaml::{Mapping, Value};
+
+    let (frontmatter, body) = okf::split_frontmatter(source)?;
+    let newline = if source
+        .split_once('\n')
+        .is_some_and(|(line, _)| line.ends_with('\r'))
+    {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut updated = source.to_owned();
+    let mut old_title = None;
+    if let Some(raw) = frontmatter {
+        let unsupported = "cannot update the page title: this YAML title form is not supported";
+        let mut expected: Mapping = serde_yaml::from_str(raw)
+            .map_err(|_| "cannot update the page title: frontmatter is not valid YAML")?;
+        // Patch the original text to preserve formatting outside the title.
+        // The parsed mapping gives us an independent check of the result.
+        old_title = expected.insert(Value::from("title"), Value::from(new_title));
+        let mut yaml = raw.to_owned();
+        let quoted = yaml_string(new_title);
+        match (&old_title, yaml_title_range(raw)) {
+            (Some(Value::String(_) | Value::Null), Some(range)) => {
+                yaml.replace_range(range, &format!(" {quoted}"));
+            }
+            // Append only when both checks agree the key is absent. An
+            // unrecognized spelling of an existing key would create a duplicate.
+            (None, None) => yaml.push_str(&format!("title: {quoted}{newline}")),
+            _ => return Err(unsupported.into()),
+        }
+        // Reject edits that leave stale continuation lines or change any other field.
+        if serde_yaml::from_str::<Mapping>(&yaml).ok().as_ref() != Some(&expected) {
+            return Err(unsupported.into());
+        }
+        let start = "---".len() + newline.len();
+        updated.replace_range(start..start + raw.len(), &yaml);
+    }
+
+    if let Some(range) = okf::first_markdown_heading(body) {
+        let title = old_title
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        // A different H1 is a custom heading. Keep it even when the page is renamed.
+        if title.is_none_or(|title| title == &body[range.clone()]) {
+            let start = updated.len() - body.len();
+            updated.replace_range(start + range.start..start + range.end, new_title);
+        }
+    } else if frontmatter.is_none() {
+        let gap = if body.is_empty() || body.starts_with(newline) {
+            ""
+        } else {
+            newline
+        };
+        updated.insert_str(0, &format!("# {new_title}{newline}{gap}"));
+    }
+    Ok(updated)
 }
 
 #[cfg(test)]
@@ -4782,6 +4797,76 @@ mod tests {
         let body = std::fs::read_to_string(folder.join("OCR 集成.md")).unwrap();
         assert!(body.contains("title: \"OCR 集成\"") || body.contains("title: OCR 集成"));
         assert!(body.contains("# OCR 集成"));
+    }
+
+    #[test]
+    fn renaming_preserves_fenced_code_byte_for_byte() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+        let code = "```sh\n# install dependencies\nnpm ci\n```\n";
+        std::fs::write(folder.join("setup.md"), code).unwrap();
+
+        engine
+            .rename_path_with_title(&space.slug, "setup.md", "New.md", Some("New"))
+            .unwrap();
+        assert_eq!(
+            std::fs::read(folder.join("New.md")).unwrap(),
+            format!("# New\n\n{code}").as_bytes()
+        );
+
+        let body = format!("{code}\n# Old\n\nKeep me.");
+        assert_eq!(
+            super::set_display_title(&body, "New").unwrap(),
+            format!("{code}\n# New\n\nKeep me.")
+        );
+    }
+
+    #[test]
+    fn renaming_changes_only_the_yaml_title_and_matching_heading() {
+        let rest = "\r\ntags:\r\n  - keep  # comment\r\n---\r\n\r\n";
+        for (field, key, heading, expected) in [
+            ("title: |\r\n  Old\r\n  Title", "title", "Custom", "Custom"),
+            ("\"title\": Old", "\"title\"", "Old", "New"),
+            ("'title': >-\r\n  Old", "'title'", "Old", "New"),
+        ] {
+            let original = format!("---\r\n{field}{rest}# {heading}\r\n\r\nBody stays.");
+            let updated = super::set_display_title(&original, "New").unwrap();
+            assert_eq!(
+                updated,
+                format!("---\r\n{key}: \"New\"{rest}# {expected}\r\n\r\nBody stays.")
+            );
+            assert_eq!(
+                crate::okf::display_metadata(&updated).0.as_deref(),
+                Some("New")
+            );
+        }
+    }
+
+    #[test]
+    fn renaming_rejects_an_unsupported_yaml_title_and_restores_the_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+        let original = "---\ntitle:\n  en: Old\ntags: [keep]\n---\n\nBody stays.\n";
+        std::fs::write(folder.join("Old.md"), original).unwrap();
+
+        let error = engine
+            .rename_path_with_title(&space.slug, "Old.md", "New.md", Some("New"))
+            .unwrap_err();
+        assert!(
+            error.contains("YAML title form is not supported"),
+            "{error}"
+        );
+        assert!(!folder.join("New.md").exists());
+        assert_eq!(
+            std::fs::read(folder.join("Old.md")).unwrap(),
+            original.as_bytes()
+        );
     }
 
     #[test]

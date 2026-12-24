@@ -1594,6 +1594,9 @@ export function MainLayout() {
     try {
       let renamedTo = pathOp.path;
       if (pathOp.kind === 'rename') {
+        if (!pathOp.value.trim()) {
+          return;
+        }
         if (renameValueUnchanged(pathOp.title, pathOp.value)) {
           setPathOp(null);
           return;
@@ -2639,7 +2642,7 @@ export function MainLayout() {
             </p>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setPathOp(null)}>{t('Cancel')}</Button>
-              <Button onClick={handlePathOp}>{t('Rename')}</Button>
+              <Button onClick={handlePathOp} disabled={pathOp?.kind !== 'rename' || !pathOp.value.trim()}>{t('Rename')}</Button>
             </div>
           </div>
         </DialogContent>

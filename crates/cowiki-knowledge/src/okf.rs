@@ -178,12 +178,6 @@ pub fn parse_metadata(content: &str) -> OkfMetadata {
             .and_then(|map| map.get(Value::String(key.into())))
             .and_then(yaml_to_bool)
     };
-    let heading = body
-        .lines()
-        .find_map(|line| line.strip_prefix("# ").map(str::trim))
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-
     let verified = bool_field("verified").unwrap_or(false);
     let trust_tier = string_field("trust_tier")
         .map(|value| value.to_lowercase())
@@ -201,7 +195,7 @@ pub fn parse_metadata(content: &str) -> OkfMetadata {
 
     OkfMetadata {
         doc_type: string_field("type").unwrap_or_else(|| "Note".to_string()),
-        title: string_field("title").or(heading),
+        title: string_field("title").or_else(|| heading_title(body)),
         description: string_field("description").or_else(|| string_field("summary")),
         tags: list_field("tags"),
         aliases: list_field("aliases"),
@@ -474,15 +468,40 @@ pub fn display_metadata(content: &str) -> (Option<String>, Option<String>) {
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     };
-    let heading = body
-        .lines()
-        .find_map(|line| line.strip_prefix("# ").map(str::trim))
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
     (
-        field("title").or(heading),
+        field("title").or_else(|| heading_title(body)),
         field("description").or_else(|| field("summary")),
     )
+}
+
+fn heading_title(body: &str) -> Option<String> {
+    first_markdown_heading(body).map(|range| body[range].to_owned())
+}
+
+/// Byte range of the first nonempty, flush-left `# ` title in a Markdown body.
+/// Use the parser to exclude code, HTML blocks and nested headings.
+pub fn first_markdown_heading(body: &str) -> Option<std::ops::Range<usize>> {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
+
+    for (event, range) in Parser::new(body).into_offset_iter() {
+        if let Event::Start(Tag::Heading {
+            level: HeadingLevel::H1,
+            ..
+        }) = event
+        {
+            if range.start != 0 && !body[..range.start].ends_with('\n') {
+                continue;
+            }
+            if let Some(text) = body[range.clone()].strip_prefix("# ") {
+                let title = text.trim();
+                if !title.is_empty() {
+                    let end = range.start + 2 + text.trim_end().len();
+                    return Some(end - title.len()..end);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn ensure_bundle(root: &Path) -> Result<(), String> {
@@ -2199,6 +2218,20 @@ fn escape_target(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_ignore_code_and_use_the_first_real_h1() {
+        for code in [
+            "```sh\n# install dependencies\nnpm ci\n```",
+            "~~~~\n~~~\n# comment\n~~~~",
+        ] {
+            assert_eq!(display_metadata(code).0, None);
+            assert_eq!(parse_metadata(code).title, None);
+            let body = format!("{code}\n\n## Section\n\n# Real title\n# Next\n");
+            assert_eq!(display_metadata(&body).0.as_deref(), Some("Real title"));
+            assert_eq!(parse_metadata(&body).title.as_deref(), Some("Real title"));
+        }
+    }
 
     #[test]
     #[cfg(target_os = "macos")]
