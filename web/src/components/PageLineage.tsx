@@ -1,122 +1,447 @@
-import { useEffect, useId, useRef, useState, type Ref } from 'react';
-import { Bot, ChevronRight, ExternalLink, FileText, GitCommitHorizontal, GitPullRequest, Link2, X } from 'lucide-react';
-import type { PageLineage as PageLineageModel } from '@/lib/page-lineage';
+import { useEffect, useId, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import {
+  Bot,
+  ChevronRight,
+  ExternalLink,
+  FileText,
+  GitCommitHorizontal,
+  GitPullRequest,
+  Globe,
+  Info,
+  X,
+} from 'lucide-react';
+import { C } from '@/lib/design';
+import { useI18n } from '@/lib/I18nContext';
+import type { CommitProvenance, PageLineage as PageLineageModel, PageSource } from '@/lib/page-lineage';
 import { sourceFilename } from '@/lib/page-lineage';
-import { sourceUrlFromDocument, splitSystemFrontmatter } from '@/lib/page-frontmatter';
+import { splitSystemFrontmatter } from '@/lib/page-frontmatter';
 import { openExternalUrl } from '@/external-links';
+import { useReaderLineagePanel } from './PageCommentsLayer';
 import './PageLineage.css';
 
 export interface LineageSource { title?: string; content: string }
 export type LoadLineageSource = (path: string) => Promise<LineageSource>;
 
-export function PageLineage({ lineage, open, onToggle, panelId, triggerRef }: {
-  lineage: PageLineageModel; open: boolean; onToggle: () => void; panelId: string; triggerRef?: Ref<HTMLButtonElement>;
+export const PAGE_INFO_PANEL_ID = 'page-info-panel';
+
+/**
+ * Quiet top-right toggle for the Page info drawer (document commits + declared
+ * frontmatter sources). Shares the right-hand slot with Comments.
+ */
+export function PageInfoHeaderToggle({
+  sourceCount = 0,
+  open: controlledOpen,
+  onToggle: controlledToggle,
+  triggerRef: controlledRef,
+  style,
+}: {
+  sourceCount?: number;
+  open?: boolean;
+  onToggle?: () => void;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
+  style?: CSSProperties;
 }) {
-  const who = lineage.agents.map(a => a.name).join(', ') || lineage.commit?.author;
-  return <div className="page-lineage-entry not-prose">
-    <button type="button" ref={triggerRef} onClick={onToggle} aria-expanded={open} aria-controls={panelId}>
-      <Link2 size={17} aria-hidden />
-      <span><strong>Sources &amp; records</strong><small>{lineage.sources.length} {lineage.sources.length === 1 ? 'source' : 'sources'}{who ? ` · Last contribution by ${who}` : ''}</small></span>
-      <ChevronRight size={15} aria-hidden />
+  const { t } = useI18n();
+  const [ctxOpen, setCtxOpen, ctxRef] = useReaderLineagePanel();
+  const open = controlledOpen ?? ctxOpen;
+  const toggle = controlledToggle ?? (() => setCtxOpen(!ctxOpen));
+  const buttonRef = controlledRef ?? ctxRef;
+  const label = sourceCount > 0
+    ? t('Page info ({count} sources)', { count: sourceCount })
+    : t('Page info');
+
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      onClick={toggle}
+      title={open ? t('Hide page info') : t('Show page info')}
+      aria-label={label}
+      aria-controls={PAGE_INFO_PANEL_ID}
+      aria-expanded={open}
+      className="hover:bg-bg-hover"
+      style={{
+        ...style,
+        fontWeight: 600,
+        height: 28,
+        padding: sourceCount > 0 ? '0 9px' : 0,
+        width: sourceCount > 0 ? undefined : 30,
+        justifyContent: 'center',
+        background: open ? C.accentSoft : undefined,
+        color: open ? C.accent : (style?.color ?? C.ink2),
+      }}
+    >
+      <Info size={15} />
+      {sourceCount > 0 && <span className="tabular-nums">{sourceCount}</span>}
     </button>
-  </div>;
+  );
 }
 
-export function PageLineagePanel({ lineage, panelId, onClose, onOpenSource, onOpenReview, loadSource }: {
-  lineage: PageLineageModel; panelId: string; onClose: () => void;
-  onOpenSource?: (path: string) => void; onOpenReview?: (id: string) => void; loadSource?: LoadLineageSource;
+export function PageInfoPanel({
+  lineage,
+  panelId = PAGE_INFO_PANEL_ID,
+  onClose,
+  onOpenFile,
+  onOpenSource,
+  onOpenReview,
+  loadSource,
+}: {
+  lineage: PageLineageModel;
+  panelId?: string;
+  onClose: () => void;
+  onOpenFile?: (path: string) => void;
+  onOpenSource?: (path: string) => void;
+  onOpenReview?: (id: string) => void;
+  loadSource?: LoadLineageSource;
 }) {
-  const [tab, setTab] = useState<'sources' | 'records'>('sources');
+  const { t, intl } = useI18n();
+  const [tab, setTab] = useState<'history' | 'sources'>(() => (
+    lineage.sources.length > 0 ? 'sources' : 'history'
+  ));
   const [limit, setLimit] = useState(20);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const historyRef = useRef<HTMLButtonElement>(null);
   const sourcesRef = useRef<HTMLButtonElement>(null);
-  const recordsRef = useRef<HTMLButtonElement>(null);
   const id = useId();
-  useEffect(() => { closeRef.current?.focus(); }, []);
-  const records = !!lineage.commit || !!lineage.review || lineage.agents.length > 0;
-  return <aside id={panelId} aria-label="Sources & records" className="page-lineage-panel not-prose"
-    onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
-    <header><h2>Sources &amp; records</h2><button ref={closeRef} type="button" aria-label="Close sources and records" onClick={onClose}><X size={18} /></button></header>
-    <div role="tablist" aria-label="Source details" className="page-lineage-tabs" onKeyDown={event => {
-      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-      event.preventDefault();
-      const next = event.key === 'Home' ? 'sources' : event.key === 'End' ? 'records' : tab === 'sources' ? 'records' : 'sources';
-      setTab(next); (next === 'sources' ? sourcesRef : recordsRef).current?.focus();
-    }}>
-      <button ref={sourcesRef} type="button" role="tab" id={id + '-sources-tab'} aria-controls={id + '-sources'} aria-selected={tab === 'sources'} tabIndex={tab === 'sources' ? 0 : -1} onClick={() => setTab('sources')}>Sources <small>{lineage.sources.length}</small></button>
-      <button ref={recordsRef} type="button" role="tab" id={id + '-records-tab'} aria-controls={id + '-records'} aria-selected={tab === 'records'} tabIndex={tab === 'records' ? 0 : -1} onClick={() => setTab('records')}>Records</button>
-    </div>
-    <section role="tabpanel" id={id + '-sources'} aria-labelledby={id + '-sources-tab'} hidden={tab !== 'sources'} className="page-lineage-body">
-      <p className="lineage-caption">{lineage.sources.length ? 'Materials referenced by this page.' : 'No sources linked. Add Source references to the page frontmatter to keep its evidence connected.'}</p>
-      {lineage.sources.slice(0, limit).map(path => <SourceRow key={path} path={path} loadSource={loadSource} onOpenSource={onOpenSource} />)}
-      {lineage.sources.length > limit && <button type="button" className="lineage-text-action" onClick={() => setLimit(limit + 20)}>Show more sources</button>}
-    </section>
-    <section role="tabpanel" id={id + '-records'} aria-labelledby={id + '-records-tab'} hidden={tab !== 'records'} className="page-lineage-body">
-      <p className="lineage-caption">{records ? 'Records attached to this version, not a complete page history.' : 'No recorded changes are available for this version.'}</p>
-      <ol className="lineage-records">
-        {lineage.review && <li><GitPullRequest size={17} aria-hidden /><div><h3>Reviewed change</h3>
-          {onOpenReview ? <button type="button" className="lineage-text-action" onClick={() => onOpenReview(lineage.review!.id)}>Review: {lineage.review.title || `#${lineage.review.number}`} <ChevronRight size={13} /></button> : <p>{lineage.review.title || `Review #${lineage.review.number}`}</p>}
-        </div></li>}
-        {lineage.agents.map((agent, index) => <li key={agent.changeId + ':' + index}><Bot size={17} aria-hidden /><div><h3>{agent.name}</h3>{agent.task && <p>{agent.task}</p>}</div></li>)}
-        {lineage.commit && <li><GitCommitHorizontal size={17} aria-hidden /><div><h3>{lineage.commit.author || 'Recorded contribution'}</h3><p>{lineage.commit.summary}</p><time>{formatTime(lineage.commit.committedAt)}</time></div></li>}
-      </ol>
-      {records && <details className="lineage-technical"><summary>Technical details</summary><dl>
-        {lineage.commit && <><dt>Commit</dt><dd>{lineage.commit.oid}</dd></>}
-        {lineage.review && <><dt>Review ID</dt><dd>{lineage.review.id}</dd></>}
-        {lineage.agents.map((agent, index) => <div key={agent.changeId + ':' + index}><dt>{agent.name} change ID</dt><dd>{agent.changeId}</dd></div>)}
-      </dl></details>}
-    </section>
-    <footer>Source references stay with the Markdown file.</footer>
-  </aside>;
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      onCloseRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const commits = lineage.commits;
+  const hasHistory = commits.length > 0 || !!lineage.review || lineage.agents.length > 0;
+  const openFileHandler = onOpenFile ?? onOpenSource;
+
+  return (
+    <aside
+      id={panelId}
+      aria-label={t('Page info')}
+      className="page-info-panel not-prose"
+    >
+      <header>
+        <h2>{t('Page info')}</h2>
+        <button ref={closeRef} type="button" aria-label={t('Close page info')} onClick={onClose}>
+          <X size={16} />
+        </button>
+      </header>
+      <div
+        role="tablist"
+        aria-label={t('Page info sections')}
+        className="page-info-tabs"
+        onKeyDown={(event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const next = event.key === 'Home'
+            ? 'history'
+            : event.key === 'End'
+              ? 'sources'
+              : tab === 'history' ? 'sources' : 'history';
+          setTab(next);
+          (next === 'history' ? historyRef : sourcesRef).current?.focus();
+        }}
+      >
+        <button
+          ref={historyRef}
+          type="button"
+          role="tab"
+          id={id + '-history-tab'}
+          aria-controls={id + '-history'}
+          aria-selected={tab === 'history'}
+          tabIndex={tab === 'history' ? 0 : -1}
+          onClick={() => setTab('history')}
+        >
+          {t('History')}
+          {commits.length > 0 && <small className="tabular-nums">{commits.length}</small>}
+        </button>
+        <button
+          ref={sourcesRef}
+          type="button"
+          role="tab"
+          id={id + '-sources-tab'}
+          aria-controls={id + '-sources'}
+          aria-selected={tab === 'sources'}
+          tabIndex={tab === 'sources' ? 0 : -1}
+          onClick={() => setTab('sources')}
+        >
+          {t('Sources')}
+          {lineage.sources.length > 0 && <small className="tabular-nums">{lineage.sources.length}</small>}
+        </button>
+      </div>
+
+      <section
+        role="tabpanel"
+        id={id + '-history'}
+        aria-labelledby={id + '-history-tab'}
+        hidden={tab !== 'history'}
+        className="page-info-body"
+      >
+        {!hasHistory ? (
+          <p className="page-info-empty">{t('No commits recorded for this page yet.')}</p>
+        ) : (
+          <ol className="page-info-list">
+            {lineage.review && (
+              <li className="page-info-commit">
+                <GitPullRequest size={16} aria-hidden />
+                <div>
+                  <h3>{t('Reviewed change')}</h3>
+                  <div className="page-info-actions">
+                    {onOpenReview ? (
+                      <button
+                        type="button"
+                        className="page-info-action"
+                        onClick={() => onOpenReview(lineage.review!.id)}
+                      >
+                        {lineage.review.title || `#${lineage.review.number}`}
+                        <ChevronRight size={13} aria-hidden />
+                      </button>
+                    ) : (
+                      <span className="page-info-meta">{lineage.review.title || `#${lineage.review.number}`}</span>
+                    )}
+                  </div>
+                </div>
+              </li>
+            )}
+            {commits.length === 0 && lineage.agents.length > 0 && (
+              <li className="page-info-commit">
+                <Bot size={16} aria-hidden />
+                <div>
+                  {lineage.agents.map((agent, index) => (
+                    <div key={agent.changeId + ':' + index} className="page-info-agent">
+                      <div>
+                        <strong>{agent.name}</strong>
+                        {agent.task ? ` · ${agent.task}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </li>
+            )}
+            {commits.map((commit, index) => (
+              <CommitRow
+                key={commit.oid}
+                commit={commit}
+                fallbackAgents={index === 0 ? lineage.agents : undefined}
+                intl={intl}
+              />
+            ))}
+          </ol>
+        )}
+      </section>
+
+      <section
+        role="tabpanel"
+        id={id + '-sources'}
+        aria-labelledby={id + '-sources-tab'}
+        hidden={tab !== 'sources'}
+        className="page-info-body"
+      >
+        {lineage.sources.length === 0 ? (
+          <p className="page-info-empty">{t('No sources declared in frontmatter.')}</p>
+        ) : (
+          <>
+            <ul className="page-info-list">
+              {lineage.sources.slice(0, limit).map((source) => (
+                <SourceRow
+                  key={source.kind === 'url' ? `url:${source.url}` : `file:${source.path}`}
+                  source={source}
+                  loadSource={loadSource}
+                  onOpenFile={openFileHandler}
+                />
+              ))}
+            </ul>
+            {lineage.sources.length > limit && (
+              <button type="button" className="page-info-action" onClick={() => setLimit(limit + 20)}>
+                {t('Show more sources')}
+              </button>
+            )}
+          </>
+        )}
+      </section>
+    </aside>
+  );
 }
 
-function formatTime(seconds: number) {
+/** Backward-compatible alias for tests/callers importing PageLineagePanel. */
+export { PageInfoPanel as PageLineagePanel };
+
+function CommitRow({
+  commit,
+  fallbackAgents,
+  intl,
+}: {
+  commit: CommitProvenance;
+  fallbackAgents?: CommitProvenance['agents'];
+  intl: string;
+}) {
+  const { t } = useI18n();
+  const agents = commit.agents?.length ? commit.agents : (fallbackAgents ?? []);
+  const formattedTime = formatTime(commit.committedAt, intl);
+  return (
+    <li className="page-info-commit">
+      <GitCommitHorizontal size={16} aria-hidden />
+      <div>
+        <h3>{commit.summary}</h3>
+        <div className="page-info-commit-meta">
+          <span>{commit.author || t('Recorded contribution')}</span>
+          {formattedTime && <><span>·</span><time>{formattedTime}</time></>}
+          <span>·</span>
+          <span className="page-info-oid" title={commit.oid}>{commit.oid.slice(0, 7)}</span>
+        </div>
+        {agents.map((agent, index) => (
+          <div key={agent.changeId + ':' + index} className="page-info-agent">
+            <Bot size={13} aria-hidden />
+            <div>
+              <strong>{agent.name}</strong>
+              {agent.task ? ` · ${agent.task}` : ''}
+            </div>
+          </div>
+        ))}
+      </div>
+    </li>
+  );
+}
+
+function formatTime(seconds: number, intl: string) {
   const date = new Date(seconds * 1000);
-  return Number.isFinite(date.getTime()) ? date.toLocaleString() : '';
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.toLocaleString(intl, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
-function scalar(document: string, field: string): string {
-  const line = splitSystemFrontmatter(document).systemFrontmatter.split(/\r?\n/).find(line => line.startsWith(field + ':'));
-  const raw = line?.slice(field.length + 1).trim() ?? '';
-  if (raw.startsWith('"')) { try { const value: unknown = JSON.parse(raw); return typeof value === 'string' ? value : ''; } catch { return ''; } }
-  return raw.replace(/^'|'$/g, '');
+
+function displayUrl(raw: string): { host: string; label: string } {
+  try {
+    const parsed = new URL(raw);
+    const path = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '');
+    return {
+      host: parsed.hostname,
+      label: path ? `${parsed.hostname}${path}` : parsed.hostname,
+    };
+  } catch {
+    return { host: raw, label: raw };
+  }
 }
-function SourceRow({ path, loadSource, onOpenSource }: { path: string; loadSource?: LoadLineageSource; onOpenSource?: (path: string) => void }) {
+
+function SourceRow({
+  source,
+  loadSource,
+  onOpenFile,
+}: {
+  source: PageSource;
+  loadSource?: LoadLineageSource;
+  onOpenFile?: (path: string) => void;
+}) {
+  if (source.kind === 'url') {
+    const { host, label } = displayUrl(source.url);
+    return (
+      <li className="page-info-source">
+        <Globe size={16} aria-hidden />
+        <div>
+          <a
+            href={source.url}
+            target="_blank"
+            rel="noreferrer"
+            className="page-info-source-title"
+            onClick={(event) => {
+              event.preventDefault();
+              void openExternalUrl(source.url);
+            }}
+          >
+            <span>{label}</span>
+            <ExternalLink size={12} aria-hidden />
+          </a>
+          <p className="page-info-meta">{host}</p>
+        </div>
+      </li>
+    );
+  }
+
+  return <FileSourceRow path={source.path} loadSource={loadSource} onOpenFile={onOpenFile} />;
+}
+
+function FileSourceRow({
+  path,
+  loadSource,
+  onOpenFile,
+}: {
+  path: string;
+  loadSource?: LoadLineageSource;
+  onOpenFile?: (path: string) => void;
+}) {
+  const { t } = useI18n();
+  const isMarkdown = /\.md$/i.test(path);
+  const canLoad = isMarkdown && !!loadSource;
+  const [opened, setOpened] = useState(false);
   const [result, setResult] = useState<LineageSource | null>(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  // Callers may recreate callbacks when comment state changes. Only a mounted
-  // source identity or an explicit retry starts another request.
   const loader = useRef(loadSource);
   useEffect(() => {
+    loader.current = loadSource;
+  }, [loadSource]);
+
+  useEffect(() => {
+    if (!opened || !canLoad || !loader.current) return;
     let active = true;
-    if (!loader.current) return;
-    void loader.current(path).then(value => { if (active) { setResult(value); setError(''); } })
-      .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : 'Could not load this Source.'); });
+    void loader.current(path)
+      .then((value) => { if (active) { setResult(value); setError(''); } })
+      .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : t('Could not load source.')); });
     return () => { active = false; };
-  }, [path, attempt]);
-  const document = result?.content ?? '';
-  const body = splitSystemFrontmatter(document).body;
-  const title = result?.title || scalar(document, 'title') || body.match(/^#\s+(.+)$/m)?.[1] || sourceFilename(path).replace(/\.md$/i, '').replace(/[_-]+/g, ' ');
-  const url = sourceUrlFromDocument(document);
-  const capturedAt = scalar(document, 'captured_at');
-  return <div className="lineage-source">
-    <FileText aria-hidden size={17} />
-    <div>
-      <details><summary>{title}<ChevronRight size={14} aria-hidden /></summary>
-        <div className="lineage-source-excerpt">{result ? body.slice(0, 600) || 'This Source has no text content.' : !loadSource ? 'Source content is not available in this view.' : error ? 'Source content could not be loaded.' : 'Loading Source…'}</div>
-      </details>
-      <p className="lineage-source-meta">{url ? new URL(url).hostname : 'Markdown Source'}{capturedAt ? ` · Captured ${capturedAt}` : ''}</p>
-      {error && <div role="status" className="lineage-source-error">{error} <button type="button" onClick={() => { setError(''); setAttempt(attempt + 1); }}>Retry</button></div>}
-      <div className="lineage-source-actions">
-        {onOpenSource && <button type="button" onClick={() => onOpenSource(path)}>Open Source</button>}
-        {url && <a href={url} target="_blank" rel="noreferrer" onClick={event => {
-          event.preventDefault(); void openExternalUrl(url).catch(() => setError('Could not open the original URL.'));
-        }}>View original <ExternalLink size={12} /></a>}
+  }, [opened, canLoad, path, attempt, t]);
+
+  const body = result ? splitSystemFrontmatter(result.content).body : '';
+  const fallbackTitle = sourceFilename(path).replace(/\.md$/i, '').replace(/[_-]+/g, ' ');
+  const title = result?.title || body.match(/^#\s+(.+)$/m)?.[1] || fallbackTitle;
+
+  return (
+    <li className="page-info-source">
+      <FileText size={16} aria-hidden />
+      <div>
+        {canLoad ? (
+          <details onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}>
+            <summary>
+              <span>{title}</span>
+              <ChevronRight size={14} aria-hidden />
+            </summary>
+            <div className="page-info-excerpt">
+              {result
+                ? (body.slice(0, 500) || t('This file has no text content.'))
+                : error
+                  ? t('Could not load source.')
+                  : t('Loading…')}
+            </div>
+          </details>
+        ) : (
+          <div className="page-info-source-title">{title}</div>
+        )}
+        <p className="page-info-meta">{path}</p>
+        {error && (
+          <div role="status" className="page-info-error">
+            {error}
+            <button type="button" onClick={() => { setError(''); setAttempt((n) => n + 1); }}>
+              {t('Retry')}
+            </button>
+          </div>
+        )}
+        {onOpenFile && isMarkdown && (
+          <div className="page-info-actions">
+            <button type="button" className="page-info-action" onClick={() => onOpenFile(path)}>
+              {t('Open file')}
+            </button>
+          </div>
+        )}
       </div>
-      <details className="lineage-technical"><summary>Technical details</summary><dl><dt>Source path</dt><dd>{path}</dd>
-        {scalar(document, 'content_hash') && <><dt>Content hash</dt><dd>{scalar(document, 'content_hash')}</dd></>}
-        {scalar(document, 'extractor') && <><dt>Extractor</dt><dd>{scalar(document, 'extractor')}</dd></>}
-      </dl></details>
-    </div>
-  </div>;
+    </li>
+  );
 }

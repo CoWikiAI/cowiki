@@ -26,6 +26,7 @@ import { CloudWikiView } from './CloudWikiView';
 import { routeScopedValue, type SpaceScopedResource } from './cloud-shell-model';
 import { cloudSpaceRoute, type ParsedCloudRoute } from './routes';
 import type { CloudSession } from './session';
+import { useCloudUnreadCount } from './useCloudUnreadCount';
 
 interface CloudSpaceViewProps {
   client: CloudClient;
@@ -45,7 +46,7 @@ export function CloudSpaceView({ client, session, route, onSignOut }: CloudSpace
   const [treeErrorState, setTreeErrorState] = useState<SpaceScopedResource<string> | null>(null);
   const [unpublishedState, setUnpublishedState] = useState<SpaceScopedResource<boolean> | null>(null);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
-  const [unread, setUnread] = useState(0);
+  const [unread] = useCloudUnreadCount(client);
   const space = routeScopedValue(route.spaceId, loadedSpace);
   const tree = routeScopedValue(route.spaceId, loadedTree);
   const spaceError = routeScopedValue(route.spaceId, spaceErrorState) ?? '';
@@ -105,10 +106,6 @@ export function CloudSpaceView({ client, session, route, onSignOut }: CloudSpace
       .then((value) => { if (active) setSpaces(value); })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [client]);
-
-  useEffect(() => {
-    void client.notificationUnreadCount().then((value) => setUnread(value.count)).catch(() => undefined);
   }, [client]);
 
   const changeTab = (tab: NavTab) => {

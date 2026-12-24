@@ -13,6 +13,7 @@ import {
   LivePreviewEditor,
   type LivePreviewEditorHandle,
 } from './editor/LivePreviewEditor';
+import type { MemberMentionSource } from './editor/memberMention';
 import {
   VersionedDocument,
   type DocumentReplacement,
@@ -58,6 +59,7 @@ export const PageEditor = forwardRef<PageEditorHandle, {
   onWikilink?: (target: string) => void;
   loadImage?: (src: string) => Promise<string>;
   getPageSlugs?: () => string[];
+  getMentionSource?: () => MemberMentionSource | null | undefined;
   /** Caret position in the body (without CoWiki frontmatter) when editing starts. */
   initialCursor?: number;
   /** How far below the top of the visible page the caret's character sits when editing starts. */
@@ -73,6 +75,7 @@ export const PageEditor = forwardRef<PageEditorHandle, {
   onWikilink,
   loadImage,
   getPageSlugs,
+  getMentionSource,
   initialCursor,
   initialCursorTop,
   header,
@@ -287,6 +290,7 @@ export const PageEditor = forwardRef<PageEditorHandle, {
             onWikilink={handleWikilink}
             loadImage={loadImage}
             getPageSlugs={getPageSlugs}
+            getMentionSource={getMentionSource}
             initialCursor={initialCursor}
             initialCursorTop={initialCursorTop}
             onEscape={() => { void handleDone(); }}

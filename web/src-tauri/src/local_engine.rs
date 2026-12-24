@@ -286,6 +286,7 @@ pub struct PageFull {
 #[serde(rename_all = "camelCase")]
 pub struct PageProvenance {
     pub commit: Option<CommitProvenance>,
+    pub commits: Vec<CommitProvenance>,
     pub agents: Vec<AgentProvenance>,
 }
 
@@ -296,6 +297,8 @@ pub struct CommitProvenance {
     pub summary: String,
     pub author: String,
     pub committed_at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentProvenance>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -3340,34 +3343,40 @@ fn normalize_path(path: &Path) -> String {
         .join("/")
 }
 
+const MAX_PAGE_COMMITS: usize = 20;
+const MAX_PAGE_COMMIT_SCAN: usize = 500;
+
 fn page_provenance(repo: &Repository, relative: &Path) -> Result<Option<PageProvenance>, String> {
-    let Some(commit) = last_commit_for_path(repo, relative)? else {
+    let commits = commits_for_path(repo, relative, MAX_PAGE_COMMITS)?;
+    let Some(latest) = commits.first().cloned() else {
         return Ok(None);
     };
-    let message = commit.message().unwrap_or_default();
-    let author = commit.author().name().unwrap_or("Unknown").to_string();
+    let agents = latest.agents.clone();
     Ok(Some(PageProvenance {
-        commit: Some(CommitProvenance {
-            oid: commit.id().to_string(),
-            summary: commit.summary().unwrap_or("Update Space").to_string(),
-            author,
-            committed_at: commit.time().seconds(),
-        }),
-        agents: agent_provenance_from_message(message),
+        commit: Some(latest),
+        commits,
+        agents,
     }))
 }
 
-fn last_commit_for_path<'repo>(
-    repo: &'repo Repository,
+fn commits_for_path(
+    repo: &Repository,
     relative: &Path,
-) -> Result<Option<git2::Commit<'repo>>, String> {
+    limit: usize,
+) -> Result<Vec<CommitProvenance>, String> {
     let mut walk = repo.revwalk().map_err(|error| error.to_string())?;
     if walk.push_head().is_err() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
         .map_err(|error| error.to_string())?;
-    for oid in walk {
+    let mut history = Vec::new();
+    for (scanned, oid) in walk.enumerate() {
+        // Bound the extra history, not the latest commit lookup. An infrequently
+        // edited page may predate the entire window of unrelated changes.
+        if scanned >= MAX_PAGE_COMMIT_SCAN && !history.is_empty() {
+            break;
+        }
         let commit = repo
             .find_commit(oid.map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())?;
@@ -3382,10 +3391,20 @@ fn last_commit_for_path<'repo>(
             tree_blob_oid(&parent.tree().map_err(|error| error.to_string())?, relative)
         };
         if current != previous {
-            return Ok(Some(commit));
+            let message = commit.message().unwrap_or_default();
+            history.push(CommitProvenance {
+                oid: commit.id().to_string(),
+                summary: commit.summary().unwrap_or("Update Space").to_string(),
+                author: commit.author().name().unwrap_or("Unknown").to_string(),
+                committed_at: commit.time().seconds(),
+                agents: agent_provenance_from_message(message),
+            });
+            if history.len() >= limit {
+                break;
+            }
         }
     }
-    Ok(None)
+    Ok(history)
 }
 
 fn tree_blob_oid(tree: &git2::Tree<'_>, relative: &Path) -> Option<Oid> {
@@ -5269,6 +5288,97 @@ mod tests {
         assert_eq!(cloned.commit.unwrap().oid, commit.oid);
         assert_eq!(cloned.agents[0].name, "Codex");
         assert_eq!(cloned.agents[0].task, "Organize interview");
+    }
+
+    #[test]
+    fn page_provenance_keeps_latest_commit_beyond_the_history_window() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = Repository::init(temp.path()).unwrap();
+        let author = git2::Signature::now("Alice", "alice@example.com").unwrap();
+        let mut tree = repo.treebuilder(None).unwrap();
+        tree.insert("guide.md", repo.blob(b"Guide").unwrap(), 0o100644)
+            .unwrap();
+        let guide = repo.find_tree(tree.write().unwrap()).unwrap();
+        let original = repo
+            .commit(Some("HEAD"), &author, &author, "Add guide", &guide, &[])
+            .unwrap();
+        let mut head = repo.find_commit(original).unwrap();
+        for i in 1..=500 {
+            let diary = repo.blob(i.to_string().as_bytes()).unwrap();
+            tree.insert("diary.md", diary, 0o100644).unwrap();
+            let next = repo.find_tree(tree.write().unwrap()).unwrap();
+            let oid = repo
+                .commit(Some("HEAD"), &author, &author, "Diary", &next, &[&head])
+                .unwrap();
+            head = repo.find_commit(oid).unwrap();
+            if i == 499 || i == 500 {
+                let history = super::page_provenance(&repo, Path::new("guide.md"))
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("missing guide after {i} unrelated commits"));
+                assert_eq!(history.commits.len(), 1);
+                assert_eq!(history.commit.unwrap().oid, original.to_string());
+            }
+        }
+        let diary = super::page_provenance(&repo, Path::new("diary.md"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(diary.commits.len(), 20);
+        assert_eq!(diary.commits[0].oid, head.id().to_string());
+    }
+
+    #[test]
+    fn page_provenance_lists_recent_commits_for_the_page_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+
+        engine
+            .write_page(&space.slug, "alpha", "# Alpha\n\nv1\n")
+            .unwrap();
+        engine
+            .submit_with_message(
+                &space.slug,
+                &[],
+                "Initial alpha",
+                "Alice",
+                "alice@example.com",
+            )
+            .unwrap();
+
+        engine
+            .write_page(&space.slug, "beta", "# Beta\n\nunrelated\n")
+            .unwrap();
+        engine
+            .submit_with_message(&space.slug, &[], "Add beta only", "Bob", "bob@example.com")
+            .unwrap();
+
+        engine
+            .write_page(&space.slug, "alpha", "# Alpha\n\nv2\n")
+            .unwrap();
+        engine
+            .submit_with_message(
+                &space.slug,
+                &[],
+                "Refine alpha",
+                "Alice",
+                "alice@example.com",
+            )
+            .unwrap();
+
+        let page = engine.get_page(&space.slug, "alpha").unwrap();
+        let provenance = page.provenance.expect("page provenance");
+        let summaries: Vec<&str> = provenance
+            .commits
+            .iter()
+            .map(|entry| entry.summary.as_str())
+            .collect();
+        assert_eq!(summaries, vec!["Refine alpha", "Initial alpha"]);
+        assert_eq!(
+            provenance.commit.as_ref().map(|entry| entry.oid.as_str()),
+            Some(provenance.commits[0].oid.as_str())
+        );
     }
 
     #[test]

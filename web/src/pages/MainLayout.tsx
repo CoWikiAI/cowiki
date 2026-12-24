@@ -5,7 +5,7 @@ import { useNavigate, useLocation, useNavigationType } from 'react-router-dom';
 import {
   Bot,
   FolderOpen, PanelLeft, MessageSquare, HardDrive, FolderInput, Cloud, UserPlus, ChevronLeft,
-  ExternalLink, BookMarked,
+  ExternalLink, BookMarked, Info,
 } from 'lucide-react';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
@@ -50,7 +50,10 @@ import { LinksView } from '../components/views/LinksView';
 import { PageEditor, type PageEditorHandle } from '../components/PageEditor';
 import { PageByline } from '../components/PageByline';
 import { PageReader } from '../components/PageReader';
+import { PageInfoHeaderToggle } from '../components/PageLineage';
 import { CloudNotificationsPage } from '../cloud/CloudNotificationsPage';
+import { cloudSpaceRoute } from '../cloud/routes';
+import { useCloudUnreadCount } from '../cloud/useCloudUnreadCount';
 import { CommentsProvider, CommentsPanel, CommentsHeaderToggle, commentMarkdownComponents } from '../components/PageCommentsLayer';
 import { C } from '@/lib/design';
 import { useI18n } from '@/lib/I18nContext';
@@ -99,6 +102,8 @@ import { createCloudClient } from '@/cloud/client';
 import { cloudPageCommentStore, desktopPageCommentStore } from '@/lib/page-comment-store';
 import { openExternalUrl } from '@/external-links';
 import { TasksView } from '../components/views/TasksView';
+import { useTaskPeople } from '../components/views/useTaskPeople';
+import type { MemberMentionSource } from '../components/editor/memberMention';
 import { FlashcardsView } from '../components/views/FlashcardsView';
 import { JournalDay, JournalsView } from '../components/views/JournalsView';
 import { JournalCalendar } from '../components/views/JournalCalendar';
@@ -210,7 +215,6 @@ export function MainLayout() {
   const [spaceSources, setSpaceSources] = useState<Record<string, SourceItem[]>>({});
   const [activeView, setActiveView] = useState<ActiveView>(null);
   const [activeWorkspace, setActiveWorkspace] = useState<Workspace | null>(null);
-  const [notifUnread, setNotifUnread] = useState(0);
   const articleRef = useRef<HTMLElement>(null);
   const pageEditorRef = useRef<PageEditorHandle>(null);
   const journalFlushes = useRef(new Set<() => Promise<boolean>>());
@@ -418,6 +422,7 @@ export function MainLayout() {
   const readerTargetSeq = useRef(0);
   // The comments button pressed while editing: back to reading with the panel open.
   const [commentsAfterEdit, setCommentsAfterEdit] = useState(false);
+  const [infoAfterEdit, setInfoAfterEdit] = useState(false);
   // Tree path ops (rename/delete of pages & folders on the draft branch)
   const [pathOp, setPathOp] = useState<
     | { kind: 'rename'; path: string; isFolder: boolean; title: string; value: string }
@@ -447,15 +452,7 @@ export function MainLayout() {
     () => cloudSession ? createCloudClient(cloudSession) : null,
     [cloudSession],
   );
-  // Cross-space Cloud unread badge for the rail; refreshed when opening the inbox.
-  useEffect(() => {
-    if (!cloudClient) return;
-    let cancelled = false;
-    cloudClient.notificationUnreadCount()
-      .then((res) => { if (!cancelled) setNotifUnread(res.count); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [cloudClient]);
+  const [notifUnread, setNotifUnread] = useCloudUnreadCount(cloudClient);
   const [commentCloudSpace, setCommentCloudSpace] = useState<{ slug: string; id: string | null } | null>(null);
 
   useEffect(() => {
@@ -1578,6 +1575,14 @@ export function MainLayout() {
     return null;
   }, [activeWorkspace, cloudClient, cloudSession, commentCloudSpace, desktop]);
 
+  const cloudDirectory = commentStore?.scope === 'cloud' ? commentStore : undefined;
+  const spacePeople = useTaskPeople(cloudDirectory);
+  const getMentionSource = useCallback((): MemberMentionSource | null => (
+    spacePeople.linked
+      ? { members: spacePeople.members, currentUserHandle: spacePeople.me }
+      : null
+  ), [spacePeople.linked, spacePeople.me, spacePeople.members]);
+
   // Execute a pending rename/delete from the tree menus.
   const handlePathOp = async () => {
     if (!pathOp || !activeWorkspace) return;
@@ -1644,12 +1649,13 @@ export function MainLayout() {
   };
 
   // Leave edit mode; flush any pending save first, then pull the saved page so the read view is fresh.
-  const handleDoneEditing = async (options?: { openComments?: boolean }): Promise<boolean> => {
+  const handleDoneEditing = async (options?: { openComments?: boolean; openInfo?: boolean }): Promise<boolean> => {
     if (pageEditorRef.current && !(await pageEditorRef.current.flush())) return false;
     if (activeView?.kind === 'page') {
       setReaderScroll({ path: activeView.path ?? '', top: pageEditorRef.current?.scrollTop() ?? 0 });
     }
     if (options?.openComments) setCommentsAfterEdit(true);
+    if (options?.openInfo) setInfoAfterEdit(true);
     setEditingPage(false);
     if (!activeWorkspace || activeView?.kind !== 'page') return true;
     try {
@@ -1836,6 +1842,14 @@ export function MainLayout() {
     : versionSelection.kind === 'agent'
       ? agentPageDiff?.new_content === null
       : false;
+  const activePageLineage = useMemo(() => (
+    activeView?.kind === 'page' && activeView.content
+      ? pageLineage(
+          viewedPageBody,
+          versionSelection.kind === 'working' ? activeView.content.provenance : undefined,
+        )
+      : null
+  ), [activeView, viewedPageBody, versionSelection.kind]);
   const readonlyVersionLabel = versionSelection.kind === 'upstream'
     ? t('Viewing upstream “main”')
     : versionSelection.kind === 'agent'
@@ -1998,6 +2012,7 @@ export function MainLayout() {
               store={commentStore}
               pageSlug={commentPageSlug}
               openPanel={commentsAfterEdit}
+              openLineage={infoAfterEdit}
               source={commentSource}
               articleRef={articleRef}
             >
@@ -2085,6 +2100,27 @@ export function MainLayout() {
                   </button>
                 )}
 
+                {/* Page info (document commits + declared frontmatter sources) */}
+                {!isHtmlPage && activeTab === 'wiki' && activeView?.kind === 'page' && activePageLineage && !viewedPageMissing && (
+                  editingPage && canEditInline ? (
+                    <button
+                      type="button"
+                      aria-label={t('Page info')}
+                      title={t('Back to reading and show page info')}
+                      onClick={() => { void handleDoneEditing({ openInfo: true }); }}
+                      className="hover:bg-bg-hover"
+                      style={{ ...headerBtnStyle, width: 30, height: 28, justifyContent: 'center', padding: 0, color: C.ink2, background: undefined }}
+                    >
+                      <Info size={15} />
+                    </button>
+                  ) : (
+                    <PageInfoHeaderToggle
+                      sourceCount={activePageLineage.sources.length}
+                      style={headerBtnStyle}
+                    />
+                  )
+                )}
+
                 {/* Opens the Agent sidebar; once open, the sidebar's own header closes it from the same corner. */}
                 {desktop && activeWorkspace?.localPath && !agentPanelOpen && (
                   <button
@@ -2152,6 +2188,22 @@ export function MainLayout() {
                     onSignOut={handleLogout}
                     embedded
                     onUnreadChange={setNotifUnread}
+                    onOpenNotification={(notification) => {
+                      if (
+                        desktop
+                        && activeWorkspace
+                        && commentCloudSpace?.slug === activeWorkspace.slug
+                        && commentCloudSpace.id === notification.spaceId
+                      ) {
+                        void selectPage(
+                          activeWorkspace,
+                          conceptIdFromPath(notification.pagePath),
+                          notification.pagePath,
+                        );
+                        return;
+                      }
+                      navigate(cloudSpaceRoute(notification.spaceId, 'wiki', notification.pagePath));
+                    }}
                   />
                 ) : null
 
@@ -2318,6 +2370,7 @@ export function MainLayout() {
                     onWikilink={(target) => { void openWikilink(target); }}
                     loadImage={canReadAssets ? loadAssetUrl : undefined}
                     getPageSlugs={() => (activeWorkspace ? collectSlugs(spacePages[activeWorkspace.id] || []) : [])}
+                    getMentionSource={getMentionSource}
                   />
                 ) : (
                   // Fill the content box edge-to-edge: the doc scrolls on the left
@@ -2329,15 +2382,23 @@ export function MainLayout() {
                     key={(activeWorkspace?.slug ?? '') + ':' + (activeView.path ?? activeView.slug) + ':' + versionSelection.kind}
                     articleRef={articleRef}
                     body={obsidianToReaderMarkdown(renderBody(viewedPageBody))}
-                    lineage={pageLineage(
-                      viewedPageBody,
-                      versionSelection.kind === 'working' ? activeView.content.provenance : undefined,
-                    )}
-                    onOpenSource={(path) => {
-                      if (activeWorkspace) void selectSource(activeWorkspace, sourceFilename(path));
+                    lineage={activePageLineage ?? undefined}
+                    onOpenFile={(path) => {
+                      if (!activeWorkspace) return;
+                      if (path.startsWith('.cowiki/sources/')) {
+                        void selectSource(activeWorkspace, sourceFilename(path));
+                      } else if (/\.md$/i.test(path)) {
+                        void selectPage(activeWorkspace, conceptIdFromPath(path), path);
+                      }
                     }}
                     loadSource={versionSelection.kind === 'working' && activeWorkspace
-                      ? (path) => getSource(activeWorkspace.slug, sourceFilename(path))
+                      ? async (path) => {
+                          if (path.startsWith('.cowiki/sources/')) {
+                            return getSource(activeWorkspace.slug, sourceFilename(path));
+                          }
+                          const page = await getPage(conceptIdFromPath(path), userBranch, activeWorkspace.slug, 'wiki');
+                          return { title: page.title, content: page.body };
+                        }
                       : undefined}
                     markdownComponents={READER_COMPONENTS}
                     byline={versionSelection.kind === 'working' ? {
@@ -2360,6 +2421,7 @@ export function MainLayout() {
                       const cursor = click ? sourceOffsetForClick(body, click) ?? body.length : body.length;
                       setEditStart({ path: activeView.path ?? '', cursor, top: Math.max(0, top) });
                       setCommentsAfterEdit(false);
+                      setInfoAfterEdit(false);
                       setEditingPage(true);
                     } : undefined}
                   />
@@ -2383,6 +2445,7 @@ export function MainLayout() {
                     onWikilink={(target) => { void openWikilink(target); }}
                     loadAsset={canReadAssets ? loadAssetFrom : undefined}
                     getPageSlugs={() => collectSlugs(spacePages[activeWorkspace.id] || [])}
+                    getMentionSource={getMentionSource}
                   />
                   </div>
                 </div>
@@ -2407,6 +2470,7 @@ export function MainLayout() {
                           onFinishEdit={() => setHomeRefreshTick((tick) => tick + 1)}
                           loadAsset={canReadAssets ? loadAssetFrom : undefined}
                           getPageSlugs={() => collectSlugs(spacePages[activeWorkspace.id] || [])}
+                          getMentionSource={getMentionSource}
                         />
                       )}
                       recent={activeLocal ? (recent?.spaceSlug === activeWorkspace.slug ? recent.pages : []) : null}
