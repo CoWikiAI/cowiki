@@ -258,7 +258,7 @@ const previewPlugin = {
   id: 'test.notes', version: '1.0.0', api: 0, permissions: ['tasks.read'],
   entry: { id: 'show', label: 'Read list', title: 'Finished', blocks: [
     { type: 'tasks', status: 'done', completed: 'this-week', groupBy: 'date' },
-    { type: 'heading', text: '<img src=x>' },
+    { type: 'heading', text: 'Notes', hint: '<img src=x>' },
   ] },
 };
 
@@ -298,6 +298,7 @@ test('a read-only preview needs a grant per Space and a new grant after replacem
     await action.click();
     await expect(dialog).toContainText('Monday');
     await expect(dialog).toContainText('Sunday');
+    await expect(dialog).toContainText('2 tasks completed');
     await expect(dialog).not.toContainText(/Earlier|Pending/);
     await expect(dialog).toContainText('<img src=x>');
     await expect(dialog.locator('input, img')).toHaveCount(0);

@@ -1,5 +1,20 @@
 # Local preview plugins · API 0
 
+This is a proposed contract for read-only reports on desktop. One example
+shows completed tasks grouped by day. Another collects open work across notes,
+including items that have no dates. Both require three host operations.
+
+| Operation | Package supplies | Host controls |
+| --- | --- | --- |
+| Register a command | Package identity, version, requested permission, command ID and label | Validate, scope grants to this device and Space, register and remove the sidebar entry |
+| Query tasks | Status, optional completion window and grouping | Check access, read current Tasks, resolve dates and keep a reference to each source line |
+| Preview | Title and ordered task and heading blocks | Render plain text, open an actual source only on click, discard stale results |
+
+The format deliberately covers only that subset of a plugin API. Adding
+editor commands, events or writes would need separate proposals and grants.
+
+## Write and install a package
+
 A plugin is one UTF-8 JSON file (up to 64 KiB). Write it anywhere, outside
 CoWiki. The file is both the source and the installable package. No build,
 SDK, account, network access or edits to CoWiki are needed.
@@ -22,7 +37,7 @@ today** in the sidebar to run `example.finished:show`.
     "title": "Daily wrap-up",
     "blocks": [
       { "type": "tasks", "status": "done", "completed": "today", "groupBy": "source" },
-      { "type": "heading", "text": "What did I learn?" }
+      { "type": "heading", "text": "Takeaway", "hint": "What did I learn?" }
     ]
   }
 }
@@ -37,12 +52,23 @@ today** in the sidebar to run `example.finished:show`.
 | `permissions` | Exactly `["tasks.read"]`. A request in the file never grants access. |
 | `entry` | One command. Its `id` is one segment up to 40 characters. `label` names the command and `title` names the preview. |
 | `blocks` | 1–12 blocks in display order. At least one task block. |
-| `heading` | `type` and `text`. Labels, titles and headings are plain text, 1–100 UTF-16 units, without control or bidirectional control characters. |
+| `heading` | `type`, `text` and an optional `hint` underneath. Labels, titles, headings and hints are plain text, 1–100 UTF-16 units, without control or bidirectional control characters. |
 | `tasks` | `type` and required `status` (`todo`, `doing`, `done`, `cancelled`). Optional `groupBy: "source"` groups by note. Omit for a flat list. For `done`, `groupBy: "date"` groups by completion day, and optional `completed` filters to `today` or `this-week`. |
 
 Unknown fields, unsupported permissions, incompatible APIs and invalid blocks
 are rejected before replacement. To try another report, change the title,
 set `completed` to `this-week`, and reinstall the same ID with a new version.
+For a cross-note list, give the package its own ID and label and use these
+blocks. Leaving out the date filter keeps undated tasks visible.
+
+```json
+[
+  { "type": "heading", "text": "In progress" },
+  { "type": "tasks", "status": "doing", "groupBy": "source" },
+  { "type": "heading", "text": "To do" },
+  { "type": "tasks", "status": "todo", "groupBy": "source" }
+]
+```
 
 ## Data and lifetime
 

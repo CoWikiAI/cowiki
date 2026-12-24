@@ -1,4 +1,6 @@
 import { useRef, useState } from 'react';
+import { ArrowUpRight, CalendarDays, CircleCheck, CircleDashed, Eye, FileText, FileUp, Puzzle } from 'lucide-react';
+import { fromDateKey } from '../lib/journal';
 import type { Workspace } from '../api';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
@@ -47,15 +49,15 @@ function PluginManager({ installed, scope, name, save, available }: {
   return (
     <section className="settings-section is-first">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="settings-heading mb-0">{t('Local preview plugins')}</h3>
+        <h3 className="settings-heading mb-0">{t('Preview plugins')}</h3>
         <input hidden ref={input} type="file" accept=".json" aria-label={t('Choose plugin file')} onChange={event => {
           const file = event.target.files?.[0];
           event.target.value = '';
           if (file) void inspect(file);
         }} />
-        <Button size="sm" variant="outline" onClick={() => input.current?.click()}>{t('Choose plugin file')}</Button>
+        <Button size="sm" variant="outline" onClick={() => input.current?.click()}><FileUp className="size-3.5" />{t('Choose plugin file')}</Button>
       </div>
-      <p className="my-2 text-meta text-text-tertiary">{t('Task access applies only to {name}. Replacing or uninstalling a plugin affects all Spaces on this device.', { name })}</p>
+      <p className="mt-2 mb-5 text-small leading-relaxed text-text-tertiary">{t('Task access applies only to {name}. Replacing or uninstalling a plugin affects all Spaces on this device.', { name })}</p>
       {error && <p role="alert" className="text-small text-red">{error}</p>}
       {candidate && (
         <div className="my-2 rounded-lg border border-border bg-bg-secondary p-3 text-small">
@@ -71,8 +73,9 @@ function PluginManager({ installed, scope, name, save, available }: {
       {installed.map(({ plugin, grants }) => {
         const on = grants.includes(scope);
         return (
-          <div key={plugin.id} className="flex flex-wrap items-center gap-2 py-2">
-            <div className="min-w-0 flex-1 basis-36 break-all">
+          <div key={plugin.id} className="flex flex-wrap items-center gap-2 border-t border-border-soft py-4">
+            <span className="mr-1 grid size-9 place-items-center rounded-lg bg-bg-secondary text-text-secondary"><Puzzle size={17} /></span>
+            <div className="min-w-0 flex-1 basis-32 break-all">
               <p className="text-small font-medium">{plugin.entry.label}</p>
               <p className="text-meta text-text-tertiary">{plugin.id} · v{plugin.version}</p>
             </div>
@@ -99,34 +102,70 @@ function PreviewDialog({ preview, close, open }: {
   close: () => void;
   open: (path: string, line: number, current: () => boolean) => void;
 }) {
-  const { t } = useI18n();
-  const { plugin } = preview.installation;
+  const { t, intl } = useI18n();
+  const { installation: { plugin }, blocks } = preview;
+  const lists = blocks.filter(block => block.type === 'tasks');
+  const summary = lists.length === 1 && lists[0].range ? lists[0] : null;
+  const calendar = new Intl.DateTimeFormat(intl, { year: 'numeric', month: 'short', day: 'numeric' });
+  const dayLabel = new Intl.DateTimeFormat(intl, { month: 'short', day: 'numeric', weekday: 'short' });
+  const day = (key: string) => {
+    const date = fromDateKey(key);
+    return date ? dayLabel.format(date) : key;
+  };
   return (
     <Dialog open onOpenChange={close}>
-      <DialogContent className="grid-cols-1 sm:max-w-xl">
-        <div className="pr-6">
-          <DialogDescription className="mb-1 break-all text-meta">{plugin.id} · v{plugin.version} · {t('Read-only preview')}</DialogDescription>
-          <DialogTitle className="break-words">{plugin.entry.title}</DialogTitle>
+      <DialogContent className="top-1/2 max-h-[85vh] -translate-y-1/2 grid-cols-1 gap-0 p-0 sm:max-w-[610px]">
+        <header className="px-7 pt-6 pr-12 pb-5">
+          <DialogTitle className="break-words font-serif text-title leading-tight">{plugin.entry.title}</DialogTitle>
+          {summary?.range && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-small text-text-tertiary">
+              <CalendarDays size={14} />
+              {calendar.formatRange(summary.range[0], summary.range[1])}
+              <span aria-hidden>·</span>
+              {summary.count === 1 ? t('1 task completed') : t('{count} tasks completed', { count: summary.count })}
+            </div>
+          )}
+        </header>
+        <div className="mx-7 grid gap-x-5 gap-y-4 border-t border-border-soft pt-4 pb-6 sm:grid-cols-3">
+          {blocks.map((block, i) => block.type === 'heading'
+            ? <div key={i} className={block.hint ? "min-w-0 break-words" : "col-span-full min-w-0 break-words"}>
+                <h3 className="text-body font-semibold">{block.text}</h3>
+                {block.hint && <p className="mt-1 text-small leading-relaxed text-text-tertiary">{block.hint}</p>}
+              </div>
+            : <div key={i} className="col-span-full space-y-3 not-last:border-b not-last:border-border-soft not-last:pb-4">
+              {!block.count && <p className="py-3 text-small text-text-tertiary">{t('No tasks here.')}</p>}
+              {[...block.groups].map(([name, rows]) => (
+                <section key={name} className="flex flex-col gap-x-4 sm:flex-row">
+                  {name && <h3 className="shrink-0 truncate pt-1 text-meta font-medium text-text-secondary sm:w-28" title={name}>
+                    {block.groupBy === 'date' ? day(name) : name}
+                  </h3>}
+                  <div className="min-w-0 flex-1 space-y-2">
+                    {rows.map(row => (
+                      <button type="button" key={row.path + ':' + row.line}
+                        className="group -mx-2 flex w-[calc(100%+16px)] items-start gap-2.5 rounded-lg px-2 py-1 text-left hover:bg-bg-hover"
+                        onClick={() => { close(); open(row.path, row.line, preview.current); }}>
+                        {block.status === 'done'
+                          ? <CircleCheck aria-hidden size={16} className="mt-0.5 shrink-0 text-green" />
+                          : <CircleDashed aria-hidden size={16} className="mt-0.5 shrink-0 text-text-tertiary" />}
+                        <span className="min-w-0 flex-1">
+                          <span className="block break-words text-body font-medium leading-5">{row.text}</span>
+                          <span className="mt-1 flex items-center gap-1.5 text-meta text-text-tertiary group-hover:text-accent">
+                            {block.groupBy !== 'source' && <><FileText size={12} /><span className="truncate">{row.path}</span><span>·</span></>}
+                            {row.date && block.groupBy !== 'date' && <>{day(row.date)}<span>·</span></>}
+                            {t('Line {line}', { line: row.line + 1 })}<ArrowUpRight size={13} />
+                          </span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>)}
         </div>
-        {preview.blocks.map((block, i) => block.type === 'heading'
-          ? <h3 key={i} className="break-words border-t border-border-soft pt-3 font-medium">{block.text}</h3>
-          : !block.groups.size ? <p key={i} className="text-small text-text-tertiary">{t('No tasks here.')}</p>
-          : <div key={i} className="grid grid-cols-1 gap-3">
-            {[...block.groups].map(([name, rows]) => (
-              <section key={name}>
-                {name && <h3 className="break-all text-meta font-medium text-text-tertiary">{name}</h3>}
-                {rows.map(row => (
-                  <button type="button" key={row.path + ':' + row.line} className="block w-full rounded-md py-1 text-left hover:bg-bg-hover"
-                    onClick={() => { close(); open(row.path, row.line, preview.current); }}>
-                    <span className="block break-words text-body">{row.text}</span>
-                    <span className="break-all text-meta text-accent">
-                      {row.date && block.groupBy !== 'date' && row.date + ' · '}{row.path} · {t('Line {line}', { line: row.line + 1 })}
-                    </span>
-                  </button>
-                ))}
-              </section>
-            ))}
-          </div>)}
+        <DialogDescription className="flex items-center gap-2 border-t border-border-soft bg-bg-secondary px-7 py-3 text-meta text-text-tertiary">
+          <Puzzle size={14} /><span className="truncate">{plugin.id} · v{plugin.version}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-1.5"><Eye size={14} />{t('Read-only preview')}</span>
+        </DialogDescription>
       </DialogContent>
     </Dialog>
   );

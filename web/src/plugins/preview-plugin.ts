@@ -17,7 +17,7 @@ export interface PreviewPlugin {
     id: string;
     label: string;
     title: string;
-    blocks: (TaskBlock | { type: 'heading'; text: string })[];
+    blocks: (TaskBlock | { type: 'heading'; text: string; hint?: string })[];
   };
 }
 
@@ -39,7 +39,7 @@ function label(value: unknown) {
 }
 
 function validBlock(b: unknown) {
-  if (record(b, 'type text') && b.type === 'heading') return label(b.text);
+  if (record(b, 'type text hint') && b.type === 'heading') return label(b.text) && (b.hint === undefined || label(b.hint));
   return record(b, 'type status completed groupBy') && b.type === 'tasks'
     && ['done', 'todo', 'doing', 'cancelled'].some(status => status === b.status)
     && (b.completed === undefined || (b.status === 'done' && (b.completed === 'today' || b.completed === 'this-week')))
@@ -84,11 +84,11 @@ export function restorePlugins(raw: string | null): Installation[] {
 
 export function previewBlocks(plugin: PreviewPlugin, tasks: TaskItem[], now: Date) {
   const monday = startOfIsoWeek(now);
-  const today = dateKey(now);
   return plugin.entry.blocks.map((block) => {
     if (block.type === 'heading') return block;
-    const rows = block.completed === 'this-week' ? weekBoard(tasks, dateKey(monday), dateKey(addDays(monday, 6))).done
-      : block.completed === 'today' ? weekBoard(tasks, today, today).done
+    const range = block.completed === 'this-week' ? [monday, addDays(monday, 6)]
+      : block.completed === 'today' ? [now, now] : null;
+    const rows = range ? weekBoard(tasks, dateKey(range[0]), dateKey(range[1])).done
       : tasks.filter(t => t.status === block.status);
     const groups = new Map<string, { text: string; path: string; line: number; date: string | null }[]>();
     for (const task of rows) {
@@ -98,6 +98,6 @@ export function previewBlocks(plugin: PreviewPlugin, tasks: TaskItem[], now: Dat
       group.push({ text: task.text, path: task.path, line: task.line, date });
       groups.set(key, group);
     }
-    return { type: block.type, groupBy: block.groupBy, groups };
+    return { type: block.type, status: block.status, groupBy: block.groupBy, range, count: rows.length, groups };
   });
 }

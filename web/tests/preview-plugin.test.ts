@@ -16,6 +16,7 @@ test('packages cannot grant themselves access, name a source or supply code', ()
     { entry: { ...entry, blocks: [{ ...block, path: 'Notes.md' }] } },
     { entry: { ...entry, blocks: [{ ...block, status: 'todo' }] } },
     { entry: { ...entry, blocks: [block, { type: 'html', text: 'Hello' }] } },
+    { entry: { ...entry, blocks: [block, { type: 'heading', text: 'Notes', hint: { url: 'x' } }] } },
     { entry: { ...entry, blocks: Array(13).fill(block) } },
   ]) assert.throws(() => validatePlugin({ ...manifest, ...change }));
 });
