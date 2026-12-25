@@ -60,7 +60,7 @@ export interface BuiltinPlugin {
 export interface PluginAction {
   id: string;
   label: string;
-  icon: 'calendar' | 'file';
+  icon: 'calendar' | 'file' | 'checklist' | 'clock';
 }
 
 export interface PluginHostOptions {

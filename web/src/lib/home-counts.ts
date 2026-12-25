@@ -1,7 +1,7 @@
 import { listBrokenLinks, listCardSources, listTaskSources, readCardReviews } from '../local-api.ts';
 import { buildQueue, collectCards, parseReviewStore } from './flashcards.ts';
-import { dateKey, journalDateFromPath, type JournalConfig } from './journal.ts';
-import { extractTasks, groupTasks } from './tasks.ts';
+import { dateKey, type JournalConfig } from './journal.ts';
+import { groupTasks, tasksFromSources } from './tasks.ts';
 
 /** What Home asks you to do today; null where the module is off. */
 export interface HomeCounts {
@@ -26,10 +26,7 @@ export async function loadHomeCounts(options: {
   const [tasks, cards, links] = await Promise.all([
     options.tasks
       ? listTaskSources(options.spaceSlug).then((sources) => {
-        const all = sources.flatMap((source) => {
-          const day = journalDateFromPath(options.journal, source.path);
-          return extractTasks(source.path, source.content, day ? dateKey(day) : null);
-        });
+        const all = tasksFromSources(sources, options.journal);
         const groups = groupTasks(all, today, 0);
         return groups.overdue.length + groups.today.length;
       })

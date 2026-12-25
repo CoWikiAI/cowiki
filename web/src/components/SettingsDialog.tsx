@@ -29,6 +29,7 @@ export interface SpaceSettingsInput {
   name: string;
   features: SpaceFeatures;
   plugins: readonly BuiltinPlugin[];
+  localPlugins?: (canLeaveSettings: boolean) => ReactNode;
   ready: boolean;
   configurationError?: string;
   /** Where the Space lives ("Local only", "Synced with Cloud") and its Cloud action. */
@@ -335,7 +336,7 @@ function RevokeConfirmDialog({
 
 // ── Main Settings Dialog ──
 
-type Page = 'space-general' | `space-plugin:${string}` | 'app-general' | 'account' | 'keys';
+type Page = 'space-general' | 'local-plugins' | `space-plugin:${string}` | 'app-general' | 'account' | 'keys';
 
 /**
  * One Settings window, as in Notion or Linear: the open Space's settings
@@ -455,7 +456,7 @@ export function SettingsDialog({
       aria-current={page === id ? 'page' : undefined}
       onClick={() => setPage(id)}
       className={cn(
-        'flex h-7 w-full items-center rounded-md px-2.5 text-left text-small transition-colors',
+        'flex h-7 w-full items-center rounded-md px-2.5 text-left text-small transition-colors max-sm:w-auto max-sm:shrink-0 max-sm:px-1.5',
         page === id ? 'bg-bg-active/70 font-medium text-text' : 'text-text-secondary hover:bg-bg-hover',
       )}
     >
@@ -464,6 +465,7 @@ export function SettingsDialog({
   );
   const pluginPage = page.startsWith('space-plugin:') ? pluginPages.find((plugin) => `space-plugin:${plugin.id}` === page) : undefined;
   const title = page === 'space-general' ? t('General')
+    : page === 'local-plugins' ? t('Local plugins')
     : pluginPage ? tl(pluginPage.settings!.title)
     : page === 'app-general' ? t('General')
     : page === 'account' ? t('Account') : t('API Keys');
@@ -521,6 +523,8 @@ export function SettingsDialog({
         </fieldset>
       </>
     );
+  } else if (page === 'local-plugins') {
+    body = space?.localPlugins?.(!dirty && !saving && !reloading);
   } else if (page === 'app-general') {
     body = (
       <>
@@ -697,25 +701,26 @@ export function SettingsDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="top-1/2 flex h-[min(620px,calc(100vh-3rem))] -translate-y-1/2 flex-row gap-0 overflow-hidden p-0 sm:max-w-[800px]">
-          <nav aria-label={t('Settings')} className="flex w-[196px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border-soft bg-bg-secondary px-2 py-4">
-            <DialogTitle className="px-2.5 pb-3 text-small font-semibold text-text">{t('Settings')}</DialogTitle>
+        <DialogContent className="top-1/2 flex h-[min(620px,calc(100vh-3rem))] -translate-y-1/2 flex-col gap-0 overflow-hidden p-0 sm:max-w-[800px] sm:flex-row">
+          <nav aria-label={t('Settings')} className="flex shrink-0 items-center gap-0.5 overflow-auto border-border-soft bg-bg-secondary px-2 py-2.5 max-sm:max-h-[35%] max-sm:flex-wrap max-sm:pr-10 sm:w-[196px] sm:flex-col sm:items-stretch sm:border-r sm:py-4">
+            <DialogTitle className="px-2.5 pb-3 text-small font-semibold text-text max-sm:sr-only">{t('Settings')}</DialogTitle>
             {space && (
               <>
-                <p className="truncate px-2.5 pb-1 text-meta font-medium text-text-tertiary" title={space.name}>{space.name}</p>
+                <p className="truncate px-2.5 text-meta font-medium text-text-tertiary max-sm:w-16 max-sm:shrink-0 max-sm:px-1.5 sm:pb-1" title={space.name}>{space.name}</p>
                 {navItem('space-general', t('General'))}
                 {pluginPages.map((plugin) => navItem(`space-plugin:${plugin.id}`, tl(plugin.settings!.title)))}
-                <div className="h-4" />
+                {space.localPlugins && navItem('local-plugins', t('Local plugins'))}
+                <div className="max-sm:basis-full sm:h-4" />
               </>
             )}
-            <p className="px-2.5 pb-1 text-meta font-medium text-text-tertiary">{t('App')}</p>
+            <p className="px-2.5 text-meta font-medium text-text-tertiary max-sm:w-16 max-sm:shrink-0 max-sm:px-1.5 sm:pb-1">{t('App')}</p>
             {availableTabs.includes('client') && navItem('app-general', t('General'))}
             {navItem('account', t('Account'))}
             {availableTabs.includes('keys') && navItem('keys', t('API Keys'))}
           </nav>
 
-          <div className="flex min-w-0 flex-1 flex-col">
-            <DialogHeader className="shrink-0 gap-0.5 px-7 pb-2 pt-5 pr-12">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <DialogHeader className="shrink-0 gap-0.5 px-4 pb-2 pt-4 text-left sm:px-7 sm:pt-5 sm:pr-12">
               <h2 className="text-lead font-semibold leading-6 text-text">{title}</h2>
               <DialogDescription className="text-meta leading-[1.5] text-text-tertiary">
                 {onSpacePage && space
@@ -723,7 +728,7 @@ export function SettingsDialog({
                   : t('Only for you, on this computer.')}
               </DialogDescription>
             </DialogHeader>
-            <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-4">{body}</div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 sm:px-7">{body}</div>
             {space && (dirty || spaceError || (onSpacePage && space.configurationError)) && (
               <div className="flex shrink-0 items-center gap-2 border-t border-border-soft bg-panel px-7 py-3">
                 {spaceError
