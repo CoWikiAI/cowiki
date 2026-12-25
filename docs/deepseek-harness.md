@@ -117,12 +117,12 @@ CoWiki being able to pause or undo them.
 ## Space instructions
 
 ACP v1 has no system-prompt field, and DSH does not expose a system-prompt
-`_meta` extension. On the first prompt of each DSH provider session CoWiki
-prepends `SPACE_PROTOCOL` plus the mode prompt as a leading text block and
-sends the person's message in the same `session/prompt`. CoWiki's transcript
-shows only the person's text. Later turns in the same session do not repeat it;
-after a resume the provider sends it again so the rules survive a restarted
-process. (The broader ACP instructions gap is tracked in issue #186.)
+`_meta` extension. On the first prompt of a new DSH session CoWiki sends
+`SPACE_PROTOCOL` plus the mode prompt as a leading text block alongside the
+person's message in the same `session/prompt`. CoWiki's transcript shows only
+the person's text. Later turns and resumed sessions (`session/resume`) do not
+repeat the instructions block, since the resumed conversation already retains
+the first turn's context (consistent with all tier-3 ACP agents in issue #186).
 
 DSH also auto-loads workspace `AGENTS.md` / `CLAUDE.md` files; CoWiki does not
 write its instructions into the Space or worktree for DSH.

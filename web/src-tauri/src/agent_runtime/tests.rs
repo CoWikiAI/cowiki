@@ -122,6 +122,11 @@ impl Harness {
             Self::runtime_for(&self.engine, &self.gate, &self.root, self.launcher.clone());
     }
 
+    fn reload_from_store(&mut self) {
+        self.runtime =
+            Self::runtime_for(&self.engine, &self.gate, &self.root, self.launcher.clone());
+    }
+
     fn scenario(&self, scenario: &str) {
         *self.launcher.scenario.lock().unwrap() = scenario.to_string();
     }
@@ -1162,6 +1167,50 @@ fn deepseek_harness_defaults_to_the_account_model_and_sends_space_instructions()
 }
 
 #[test]
+fn deepseek_harness_resume_does_not_repeat_space_instructions() {
+    let mut harness = Harness::new("deepseek");
+    let change = harness
+        .engine
+        .create_agent_change(&harness.space, "DeepSeek Harness")
+        .unwrap();
+    let id = harness.create(AgentKind::Deepseek, AgentMode::Background, Some(&change.id));
+    harness.runtime.send(&id, "first").unwrap();
+    harness.wait(&id, "first DSH turn", |snapshot| {
+        snapshot.status == AgentStatus::Idle && assistant_text(snapshot).contains("from ACP")
+    });
+
+    // Restart and resume an existing DSH session (`acp-saved`).
+    harness.runtime.shutdown_all();
+    let store = SessionStore::new(harness.engine.metadata_dir());
+    let mut saved = store
+        .load_all()
+        .into_iter()
+        .find(|entry| entry.snapshot.session_id == id)
+        .unwrap();
+    saved.snapshot.thread_id = Some("acp-saved".into());
+    saved.snapshot.status = AgentStatus::Idle;
+    store.save(&saved).unwrap();
+    harness.reload_from_store();
+
+    harness.runtime.send(&id, "resumed").unwrap();
+    harness.wait(&id, "resumed DSH turn", |snapshot| {
+        snapshot.status == AgentStatus::Idle
+            && assistant_text(snapshot).matches("from ACP").count() >= 2
+    });
+    let prompts = harness.sent("session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0]["params"]["prompt"].as_array().unwrap().len(), 2);
+    let resumed_blocks = prompts[1]["params"]["prompt"].as_array().unwrap();
+    assert_eq!(
+        resumed_blocks.len(),
+        1,
+        "resumed DeepSeek Harness session must not re-send Space instructions"
+    );
+    assert_eq!(resumed_blocks[0]["text"], "resumed");
+    assert_eq!(harness.sent("session/resume").len(), 1);
+}
+
+#[test]
 fn deepseek_harness_full_access_is_explicit_and_unlocks_the_current_draft() {
     let harness = Harness::new("deepseek");
     let foreign = harness
@@ -1612,6 +1661,154 @@ fn acp_unattended_modes_are_switched_back_to_asking() {
     assert!(super::acp::is_unattended_mode("bypassPermissions"));
     assert!(super::acp::is_unattended_mode("acceptEdits"));
     assert!(!super::acp::is_unattended_mode("default"));
+}
+
+#[test]
+fn opencode_acp_receives_instructions_via_config_content_file_and_cleans_up() {
+    let mut harness = Harness::new("normal");
+    let id = harness.create(AgentKind::OpenCode, AgentMode::Live, None);
+    harness.runtime.send(&id, "hello opencode").unwrap();
+    let done = harness.wait(&id, "the OpenCode turn", |snapshot| {
+        snapshot.status == AgentStatus::Idle && assistant_text(snapshot).contains("from ACP")
+    });
+    let env_entries = harness.sent("_test/opencode_env");
+    assert_eq!(env_entries.len(), 1);
+    let instruction_path = PathBuf::from(
+        env_entries[0]["instructionPath"]
+            .as_str()
+            .expect("instructionPath recorded"),
+    );
+    assert!(
+        !instruction_path.starts_with(harness.root.join("notes")),
+        "temp instruction file must live outside the Space"
+    );
+    assert!(env_entries[0]["instructionText"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Markdown files are the source of truth"));
+    // Tier-2 channel delivered instructions, so wire prompt has 1 plain block.
+    let prompts = harness.sent("session/prompt");
+    let blocks = prompts[0]["params"]["prompt"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0]["text"], "hello opencode");
+    // Visible user bubble also stays plain.
+    assert!(done.items.iter().any(|item| matches!(
+        item,
+        AgentItem::Message { role: MessageRole::User, text, .. } if text == "hello opencode"
+    )));
+    // Shutting down cleans up the temporary instruction file.
+    harness.restart();
+    assert!(
+        !instruction_path.exists(),
+        "temp instruction file should be deleted on shutdown: {}",
+        instruction_path.display()
+    );
+}
+
+#[test]
+fn acp_tier3_sends_space_instructions_only_on_first_turn_of_new_session() {
+    let mut harness = Harness::new("normal");
+    let id = harness.create(AgentKind::Cursor, AgentMode::Live, None);
+    harness.runtime.send(&id, "first question").unwrap();
+    let first = harness.wait(&id, "first turn", |snapshot| {
+        snapshot.status == AgentStatus::Idle && assistant_text(snapshot).contains("from ACP")
+    });
+    // User bubble shows only the user's own message, never the instructions block.
+    let user_texts: Vec<&str> = first
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            AgentItem::Message {
+                role: MessageRole::User,
+                text,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_texts, vec!["first question"]);
+
+    // Second turn on the same session must not re-inject instructions.
+    harness.runtime.send(&id, "second question").unwrap();
+    harness.wait(&id, "second turn", |snapshot| {
+        snapshot.status == AgentStatus::Idle
+            && snapshot
+                .items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item,
+                        AgentItem::Message {
+                            role: MessageRole::User,
+                            ..
+                        }
+                    )
+                })
+                .count()
+                == 2
+    });
+
+    let prompts = harness.sent("session/prompt");
+    assert_eq!(prompts.len(), 2);
+    let first_blocks = prompts[0]["params"]["prompt"].as_array().unwrap();
+    assert_eq!(
+        first_blocks.len(),
+        2,
+        "expected leading instructions block + user block on turn 1: {first_blocks:?}"
+    );
+    assert!(first_blocks[0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Markdown files are the source of truth"));
+    assert_eq!(first_blocks[1]["text"], "first question");
+    let second_blocks = prompts[1]["params"]["prompt"].as_array().unwrap();
+    assert_eq!(
+        second_blocks.len(),
+        1,
+        "turn 2 must not duplicate instructions"
+    );
+    assert_eq!(second_blocks[0]["text"], "second question");
+
+    // Verify resumed session (`session/resume` with `acp-saved`) skips instructions.
+    harness.runtime.shutdown_all();
+    let store = SessionStore::new(harness.engine.metadata_dir());
+    let mut saved = store
+        .load_all()
+        .into_iter()
+        .find(|entry| entry.snapshot.session_id == id)
+        .unwrap();
+    saved.snapshot.thread_id = Some("acp-saved".into());
+    saved.snapshot.status = AgentStatus::Idle;
+    store.save(&saved).unwrap();
+    harness.reload_from_store();
+    harness.runtime.send(&id, "resumed question").unwrap();
+    harness.wait(&id, "resumed turn", |snapshot| {
+        snapshot.status == AgentStatus::Idle
+            && snapshot
+                .items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item,
+                        AgentItem::Message {
+                            role: MessageRole::User,
+                            ..
+                        }
+                    )
+                })
+                .count()
+                == 3
+    });
+    let prompts = harness.sent("session/prompt");
+    assert_eq!(prompts.len(), 3);
+    let resumed_blocks = prompts[2]["params"]["prompt"].as_array().unwrap();
+    assert_eq!(
+        resumed_blocks.len(),
+        1,
+        "resumed session must never re-send instructions"
+    );
+    assert_eq!(resumed_blocks[0]["text"], "resumed question");
+    assert_eq!(harness.sent("session/resume").len(), 1);
 }
 
 #[test]
