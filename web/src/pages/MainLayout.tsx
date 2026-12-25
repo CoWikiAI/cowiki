@@ -133,6 +133,7 @@ import { applyTaskAssignment, applyTaskStatus, applyTaskToggle, insertTaskLine, 
 import { flattenPages, parseWikilink, resolveWikilinkPath } from '@/lib/wikilinks';
 import { obsidianToReaderMarkdown, renderedLineOffset } from '@/lib/obsidian-markdown';
 import { pageFileName } from '@/lib/page-names';
+import { renameDestination, renameValueUnchanged } from '@/lib/rename-path';
 import { newPageBody, templatePagePaths } from '@/lib/page-templates';
 
 /** An automatic checkpoint waits until the draft has been quiet this long. */
@@ -1588,21 +1589,25 @@ export function MainLayout() {
     if (!pathOp || !activeWorkspace) return;
     const ws = activeWorkspace;
     try {
+      let renamedTo = pathOp.path;
       if (pathOp.kind === 'rename') {
-        const slugified = (isLocalSpace(ws)
-          ? pageFileName(pathOp.value)
-          : pathOp.value
-            .toLowerCase()
-            .replace(/[^a-z0-9\s-]/g, '')
-            .trim()
-            .replace(/\s+/g, '-')) || `item-${crypto.randomUUID().slice(0, 8)}`;
-        const separator = pathOp.path.lastIndexOf('/');
-        const parent = separator === -1 ? '' : pathOp.path.slice(0, separator);
-        const renamed = pathOp.isFolder ? slugified : `${slugified}.md`;
-        const to = parent ? `${parent}/${renamed}` : renamed;
-        if (to === pathOp.path) { setPathOp(null); return; }
-        const updatedLinks = await renamePath(ws.slug, userBranch, pathOp.path, to);
-        setViewHistory((history) => movePath(history, ws.slug, pathOp.path, to));
+        if (!pathOp.value.trim()) {
+          return;
+        }
+        if (renameValueUnchanged(pathOp.title, pathOp.value)) {
+          setPathOp(null);
+          return;
+        }
+        renamedTo = renameDestination({
+          path: pathOp.path,
+          isFolder: pathOp.isFolder,
+          value: pathOp.value,
+          local: isLocalSpace(ws),
+        });
+        const updatedLinks = await renamePath(ws.slug, userBranch, pathOp.path, renamedTo, pathOp.value.trim());
+        if (renamedTo !== pathOp.path) {
+          setViewHistory((history) => movePath(history, ws.slug, pathOp.path, renamedTo));
+        }
         setMessage({
           text: updatedLinks
             ? `Renamed in your draft and updated links in ${updatedLinks} ${updatedLinks === 1 ? 'page' : 'pages'}.`
@@ -1616,7 +1621,7 @@ export function MainLayout() {
       }
       setPathOp(null);
       // If the open page lived under the changed path, drop the stale view.
-      if (activeView?.kind === 'page') {
+      if (activeView?.kind === 'page' && (pathOp.kind === 'delete' || renamedTo !== pathOp.path)) {
         const viewPath = activeView.path || conceptPath(activeView.slug);
         if (viewPath === pathOp.path || viewPath.startsWith(pathOp.path + '/')) {
           setActiveView(null);
@@ -1625,7 +1630,7 @@ export function MainLayout() {
       }
       loadSpacePages(ws);
     } catch (e) {
-      setMessage({ text: e instanceof Error ? e.message : 'Operation failed', type: 'error' });
+      setMessage({ text: e instanceof Error ? e.message : String(e), type: 'error' });
     }
   };
 
@@ -2688,11 +2693,11 @@ export function MainLayout() {
               autoFocus
             />
             <p className="text-xs text-text-secondary">
-              Renames the {pathOp?.isFolder ? 'folder path' : 'page slug'} in your draft; links to the old name will need updating.
+              Renames the {pathOp?.isFolder ? 'folder path' : 'page slug'} in your draft and updates links to it in other pages.
             </p>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setPathOp(null)}>{t('Cancel')}</Button>
-              <Button onClick={handlePathOp}>{t('Rename')}</Button>
+              <Button onClick={handlePathOp} disabled={pathOp?.kind !== 'rename' || !pathOp.value.trim()}>{t('Rename')}</Button>
             </div>
           </div>
         </DialogContent>

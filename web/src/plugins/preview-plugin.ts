@@ -100,7 +100,7 @@ export function previewBlocks(plugin: PreviewPlugin, tasks: TaskItem[], now: Dat
     const range = block.completed === 'this-week' ? [monday, addDays(monday, 6)]
       : block.completed === 'today' ? [now, now] : null;
     const pool = buckets && block.bucket ? buckets[block.bucket] : tasks;
-    const rows = range ? weekBoard(tasks, dateKey(range[0]), dateKey(range[1])).done
+    const rows = range ? weekBoard(tasks, dateKey(range[0]), dateKey(range[1]), today).done
       : pool.filter(t => t.status === block.status);
     const groups = new Map<string, PreviewRow[]>();
     for (const task of rows) {

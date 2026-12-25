@@ -552,8 +552,18 @@ export interface WeekBoard {
 
 const newestDayFirst = (left: TaskItem, right: TaskItem) => (taskDay(right) ?? '').localeCompare(taskDay(left) ?? '');
 
+/** Today first, then overdue from newest to oldest, then coming days nearest first; undated last. */
+const nearestToToday = (today: string) => (left: TaskItem, right: TaskItem) => {
+  const rank = (day: string | null) => (day === null ? 3 : day === today ? 0 : day < today ? 1 : 2);
+  const leftDay = taskDay(left);
+  const rightDay = taskDay(right);
+  const leftRank = rank(leftDay);
+  return leftRank - rank(rightDay)
+    || (leftRank === 2 ? (leftDay ?? '').localeCompare(rightDay ?? '') : newestDayFirst(left, right));
+};
+
 /** Tasks for one week as board columns. Doing tasks without a date always show. */
-export function weekBoard(tasks: TaskItem[], first: string, last: string): WeekBoard {
+export function weekBoard(tasks: TaskItem[], first: string, last: string, today: string): WeekBoard {
   const due = (task: TaskItem) => {
     const day = taskDay(task);
     return day !== null && day <= last;
@@ -561,8 +571,8 @@ export function weekBoard(tasks: TaskItem[], first: string, last: string): WeekB
   return {
     first,
     last,
-    todo: tasks.filter((task) => task.status === 'todo' && due(task)).sort(newestDayFirst),
-    doing: tasks.filter((task) => task.status === 'doing' && (taskDay(task) === null || due(task))).sort(newestDayFirst),
+    todo: tasks.filter((task) => task.status === 'todo' && due(task)).sort(nearestToToday(today)),
+    doing: tasks.filter((task) => task.status === 'doing' && (taskDay(task) === null || due(task))).sort(nearestToToday(today)),
     done: tasks
       .filter((task) => {
         const doneDay = effectiveDoneDate(task);

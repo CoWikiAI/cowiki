@@ -6,10 +6,10 @@
 //! error rather than silently degraded — a source that failed to extract
 //! should never enter the wiki looking like it succeeded.
 
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
-use calamine::{open_workbook_auto, Data, Reader as _};
+use calamine::{Data, Ods, Reader, Xls, Xlsx};
 use quick_xml::events::Event;
 use quick_xml::reader::Reader as XmlReader;
 
@@ -19,27 +19,35 @@ const MAX_ARCHIVE_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 20_000;
 const MAX_EXTRACTED_TEXT_BYTES: usize = 32 * 1024 * 1024;
 
-fn validate_file_size(path: &Path, max_bytes: u64) -> Result<(), String> {
-    let bytes = std::fs::metadata(path)
-        .map_err(|error| format!("cannot inspect source file: {error}"))?
-        .len();
-    if bytes > max_bytes {
+fn read_bounded(reader: impl Read, size: u64, max_bytes: u64) -> Result<Vec<u8>, String> {
+    if size > max_bytes {
         return Err(format!(
-            "source file is too large ({bytes} bytes; maximum is {max_bytes})"
+            "source file is too large ({size} bytes; maximum is {max_bytes})"
         ));
     }
-    Ok(())
+    // The file can grow after metadata is read. Probe one extra byte to
+    // distinguish an exact fit from a truncated source.
+    let mut bytes = Vec::with_capacity(size as usize + 1);
+    reader
+        .take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read file: {error}"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!(
+            "source file is too large (maximum is {max_bytes} bytes)"
+        ));
+    }
+    Ok(bytes)
 }
 
 fn validate_archive_limits(
-    path: &Path,
+    bytes: &[u8],
     max_entry_bytes: u64,
     max_total_bytes: u64,
     max_entries: usize,
 ) -> Result<(), String> {
-    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|error| format!("cannot open archive: {error}"))?;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| format!("cannot open archive: {error}"))?;
     if archive.len() > max_entries {
         return Err(format!(
             "archive has too many entries ({}; maximum is {max_entries})",
@@ -100,70 +108,95 @@ pub fn all_supported_extensions() -> Vec<&'static str> {
         .collect()
 }
 
-pub fn is_supported(path: &Path) -> bool {
-    extension_of(path).is_some_and(|extension| {
-        BINARY_EXTENSIONS.contains(&extension.as_str())
-            || PLAIN_TEXT_EXTENSIONS.contains(&extension.as_str())
-    })
+/// A single import owns the bytes used for validation, extraction and
+/// source identity. No parser needs to reopen a possibly replaced path.
+pub struct CapturedSource {
+    extension: String,
+    bytes: Vec<u8>,
 }
 
-/// Read a source file into text, dispatching on extension: plain-text
-/// formats are read directly, binary formats go through their parser.
-pub fn read_source_file(path: &Path) -> Result<String, String> {
-    let extension = extension_of(path)
-        .ok_or_else(|| "file has no extension to identify its format".to_string())?;
-    validate_file_size(path, MAX_SOURCE_FILE_BYTES)?;
-    if matches!(
-        extension.as_str(),
-        "docx" | "xlsx" | "ods" | "pptx" | "odt" | "odp"
-    ) {
-        validate_archive_limits(
-            path,
-            MAX_ARCHIVE_ENTRY_BYTES,
-            MAX_ARCHIVE_TOTAL_BYTES,
-            MAX_ARCHIVE_ENTRIES,
-        )?;
-    }
-    let text = if PLAIN_TEXT_EXTENSIONS.contains(&extension.as_str()) {
-        std::fs::read_to_string(path).map_err(|error| format!("cannot read file: {error}"))?
-    } else {
-        match extension.as_str() {
-            "pdf" => extract_pdf(path)?,
-            "docx" => extract_docx(path)?,
-            "xlsx" | "xls" | "ods" => extract_spreadsheet(path)?,
-            "pptx" => extract_slides(path)?,
-            "odt" | "odp" => extract_zip_xml_part(path, "content.xml")?,
-            other => {
-                return Err(format!(
-                    "'.{other}' is not a supported source format (supported: {})",
-                    all_supported_extensions().join(", ")
-                ))
-            }
+impl CapturedSource {
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !BINARY_EXTENSIONS.contains(&extension.as_str())
+            && !PLAIN_TEXT_EXTENSIONS.contains(&extension.as_str())
+        {
+            return Err(format!(
+                "'{}' is not a supported source format (supported: {})",
+                path.display(),
+                all_supported_extensions().join(", ")
+            ));
         }
-    };
-    validate_extracted_text(&text, MAX_EXTRACTED_TEXT_BYTES)?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Err("no extractable text found in this file".to_string());
+
+        let mut options = std::fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            // Opening a named pipe must not hang the import before we can
+            // check the file type on the handle.
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let file = options
+            .open(path)
+            .map_err(|error| format!("cannot read file: {error}"))?;
+        let metadata = file
+            .metadata()
+            .map_err(|error| format!("cannot inspect source file: {error}"))?;
+        if !metadata.is_file() {
+            return Err("source must be a regular file".to_string());
+        }
+        let bytes = read_bounded(file, metadata.len(), MAX_SOURCE_FILE_BYTES)?;
+        Ok(Self { extension, bytes })
     }
-    Ok(trimmed.to_string())
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn extract_text(self) -> Result<String, String> {
+        let Self { extension, bytes } = self;
+        if matches!(
+            extension.as_str(),
+            "docx" | "xlsx" | "ods" | "pptx" | "odt" | "odp"
+        ) {
+            validate_archive_limits(
+                &bytes,
+                MAX_ARCHIVE_ENTRY_BYTES,
+                MAX_ARCHIVE_TOTAL_BYTES,
+                MAX_ARCHIVE_ENTRIES,
+            )?;
+        }
+        let text = match extension.as_str() {
+            "pdf" => pdf_extract::extract_text_from_mem(&bytes)
+                .map_err(|error| format!("cannot extract text from PDF: {error}"))?,
+            "docx" => extract_docx(&bytes)?,
+            "xlsx" => extract_spreadsheet::<Xlsx<_>>(&bytes)?,
+            "xls" => extract_spreadsheet::<Xls<_>>(&bytes)?,
+            "ods" => extract_spreadsheet::<Ods<_>>(&bytes)?,
+            "pptx" => extract_slides(&bytes)?,
+            "odt" | "odp" => extract_zip_xml_part(&bytes, "content.xml")?,
+            ext if PLAIN_TEXT_EXTENSIONS.contains(&ext) => {
+                String::from_utf8(bytes).map_err(|error| format!("cannot read file: {error}"))?
+            }
+            ext => return Err(format!("no extractor for '.{ext}'")),
+        };
+        validate_extracted_text(&text, MAX_EXTRACTED_TEXT_BYTES)?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err("no extractable text found in this file".to_string());
+        }
+        Ok(trimmed.to_string())
+    }
 }
 
-fn extension_of(path: &Path) -> Option<String> {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-}
-
-fn extract_pdf(path: &Path) -> Result<String, String> {
-    pdf_extract::extract_text(path)
-        .map_err(|error| format!("cannot extract text from PDF: {error}"))
-}
-
-fn extract_docx(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+fn extract_docx(bytes: &[u8]) -> Result<String, String> {
     let docx =
-        docx_rs::read_docx(&bytes).map_err(|error| format!("cannot parse DOCX: {error:?}"))?;
+        docx_rs::read_docx(bytes).map_err(|error| format!("cannot parse DOCX: {error:?}"))?;
 
     let mut lines = Vec::new();
     for child in docx.document.children {
@@ -254,9 +287,12 @@ fn docx_table_text(table: &docx_rs::Table) -> String {
 }
 
 /// Renders every sheet as a Markdown table under its own heading.
-fn extract_spreadsheet(path: &Path) -> Result<String, String> {
+fn extract_spreadsheet<'a, W: Reader<Cursor<&'a [u8]>>>(bytes: &'a [u8]) -> Result<String, String>
+where
+    W::Error: std::fmt::Display,
+{
     let mut workbook =
-        open_workbook_auto(path).map_err(|error| format!("cannot open spreadsheet: {error}"))?;
+        W::new(Cursor::new(bytes)).map_err(|error| format!("cannot open spreadsheet: {error}"))?;
     let mut sections = Vec::new();
     for (name, range) in workbook.worksheets() {
         if range.is_empty() {
@@ -294,10 +330,9 @@ fn spreadsheet_row_to_markdown(row: &[Data]) -> String {
 /// PPTX keeps each slide as its own `ppt/slides/slideN.xml` part. Walk the
 /// archive for that pattern (there's no index of slide count elsewhere in
 /// the package) and read them back in slide order.
-fn extract_slides(path: &Path) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|error| format!("cannot open PPTX archive: {error}"))?;
+fn extract_slides(bytes: &[u8]) -> Result<String, String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| format!("cannot open PPTX archive: {error}"))?;
 
     let mut slide_numbers = Vec::new();
     for index in 0..archive.len() {
@@ -336,10 +371,9 @@ fn slide_number(entry_name: &str) -> Option<u32> {
         .ok()
 }
 
-fn extract_zip_xml_part(path: &Path, part_name: &str) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|error| format!("cannot open archive: {error}"))?;
+fn extract_zip_xml_part(bytes: &[u8], part_name: &str) -> Result<String, String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| format!("cannot open archive: {error}"))?;
     let mut entry = archive
         .by_name(part_name)
         .map_err(|error| format!("cannot read {part_name}: {error}"))?;
@@ -411,10 +445,9 @@ mod tests {
     fn rejects_unsupported_extensions_with_a_clear_message() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("legacy.doc");
-        std::fs::write(&path, b"not really a doc").unwrap();
-        let error = read_source_file(&path).unwrap_err();
+        // An unsupported path is rejected before attempting to open it.
+        let error = CapturedSource::read(&path).err().unwrap();
         assert!(error.contains("not a supported source format"));
-        assert!(!is_supported(&path));
     }
 
     #[test]
@@ -422,8 +455,33 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("notes.txt");
         std::fs::write(&path, "Plain notes.").unwrap();
-        assert!(is_supported(&path));
-        assert_eq!(read_source_file(&path).unwrap(), "Plain notes.");
+        assert_eq!(
+            CapturedSource::read(&path).unwrap().extract_text().unwrap(),
+            "Plain notes."
+        );
+    }
+
+    #[test]
+    fn rejects_directories_with_a_supported_extension() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("folder.txt");
+        std::fs::create_dir(&path).unwrap();
+        assert!(CapturedSource::read(&path).is_err());
+    }
+
+    #[test]
+    fn docx_can_be_extracted_after_the_original_is_removed() {
+        use docx_rs::{Docx, Paragraph, Run};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("report.DOCX");
+        Docx::new()
+            .add_paragraph(Paragraph::new().add_run(Run::new().add_text("Evidence")))
+            .build()
+            .pack(std::fs::File::create(&path).unwrap())
+            .unwrap();
+        let source = CapturedSource::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(source.extract_text().unwrap(), "Evidence");
     }
 
     #[test]
@@ -431,7 +489,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("book.xlsx");
         write_minimal_xlsx(&path, "Sheet1", &[["Name", "Score"], ["Ada", "10"]]);
-        let text = read_source_file(&path).unwrap();
+        let source = CapturedSource::read(&path).unwrap();
+        std::fs::write(&path, b"no longer an archive").unwrap();
+        let text = source.extract_text().unwrap();
         assert!(text.contains("## Sheet1"));
         assert!(text.contains("| Name | Score |"));
         assert!(text.contains("| Ada | 10 |"));
@@ -448,7 +508,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("deck.pptx");
         write_minimal_pptx(&path, &["First slide title", "Second slide title"]);
-        let text = read_source_file(&path).unwrap();
+        let text = CapturedSource::read(&path).unwrap().extract_text().unwrap();
         let first = text.find("First slide title").unwrap();
         let second = text.find("Second slide title").unwrap();
         assert!(first < second);
@@ -467,18 +527,31 @@ mod tests {
              <text:p>Hello from an ODF document.</text:p>\
              </office:text></office:body></office:document-content>",
         );
-        let text = read_source_file(&path).unwrap();
+        let text = CapturedSource::read(&path).unwrap().extract_text().unwrap();
         assert_eq!(text, "Hello from an ODF document.");
     }
 
     #[test]
     fn rejects_input_larger_than_the_configured_limit() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("large.txt");
-        std::fs::write(&path, b"123456789").unwrap();
-
-        let error = validate_file_size(&path, 8).unwrap_err();
+        let error = read_bounded(std::io::empty(), 9, 8).unwrap_err();
         assert!(error.contains("too large"));
+    }
+
+    #[test]
+    fn growing_inputs_are_bounded_without_silently_truncating_them() {
+        assert_eq!(read_bounded(&b"12345678"[..], 4, 8).unwrap(), b"12345678");
+        let mut reader = Cursor::new(b"1234567890");
+        let error = read_bounded(&mut reader, 4, 8).unwrap_err();
+        assert!(error.contains("too large"));
+        assert_eq!(reader.position(), 9);
+    }
+
+    #[test]
+    fn xls_does_not_fall_back_to_an_unchecked_zip_reader() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("book.xls");
+        write_minimal_xlsx(&path, "Sheet1", &[["Name", "Score"]]);
+        assert!(CapturedSource::read(&path).unwrap().extract_text().is_err());
     }
 
     #[test]
@@ -487,7 +560,8 @@ mod tests {
         let path = temp.path().join("large.pptx");
         write_minimal_pptx(&path, &["This slide expands beyond a tiny test limit"]);
 
-        let error = validate_archive_limits(&path, 8, 1_024, 10).unwrap_err();
+        let error =
+            validate_archive_limits(&std::fs::read(&path).unwrap(), 8, 1_024, 10).unwrap_err();
         assert!(error.contains("archive entry"));
     }
 

@@ -247,7 +247,8 @@ fn encode_destination(path: &str, angled: bool) -> String {
 }
 
 /// After `from` was renamed to `to` (Space-relative, `/`-separated), update
-/// links in every Markdown page. Returns the pages that changed.
+/// links in every Markdown page. Each changed page is pushed to `changed` with
+/// its previous text, also when a later page fails, so the caller can undo.
 pub fn update_links_after_move(
     root: &Path,
     from: &str,
@@ -255,8 +256,8 @@ pub fn update_links_after_move(
     before: &FileIndex,
     after: &FileIndex,
     pages: &[String],
-) -> Result<Vec<String>, String> {
-    let mut changed = Vec::new();
+    changed: &mut Vec<(String, String)>,
+) -> Result<(), String> {
     for page in pages.iter().filter(|page| is_markdown(page)) {
         // `pages` lists the Space after the move; find where each was before.
         let old_source = if page == to {
@@ -271,14 +272,22 @@ pub fn update_links_after_move(
             continue;
         };
         if let Some(updated) = rewrite_page(&body, &old_source, page, from, to, before, after) {
-            let temporary =
-                path.with_extension(format!("md.cowiki-{}.tmp", uuid::Uuid::new_v4().simple()));
-            std::fs::write(&temporary, updated).map_err(|error| error.to_string())?;
-            std::fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
-            changed.push(page.clone());
+            replace_page(&path, &updated)?;
+            changed.push((page.clone(), body));
         }
     }
-    Ok(changed)
+    Ok(())
+}
+
+/// Replace a page through a sibling file, so a failed write leaves it intact.
+pub fn replace_page(path: &Path, body: &str) -> Result<(), String> {
+    let temporary = path.with_extension(format!("md.cowiki-{}.tmp", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&temporary, body)
+        .and_then(|_| std::fs::rename(&temporary, path))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&temporary);
+            error.to_string()
+        })
 }
 
 #[cfg(test)]

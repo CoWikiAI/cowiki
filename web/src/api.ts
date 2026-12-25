@@ -255,10 +255,10 @@ export async function createFolder(name: string, _branch: string, parent: string
  * Rename/move a file or folder using stable bundle-relative paths. On desktop
  * it resolves to the number of pages whose links were updated.
  */
-export async function renamePath(workspaceSlug: string, _branch: string, from: string, to: string): Promise<number | void> {
+export async function renamePath(workspaceSlug: string, _branch: string, from: string, to: string, title?: string): Promise<number | void> {
   void _branch;
   requireDesktop('Renaming local paths');
-  return localApi.renamePath(workspaceSlug, from, to);
+  return localApi.renamePath(workspaceSlug, from, to, title);
 }
 
 /** Delete a file or folder using its stable bundle-relative path. */

@@ -192,7 +192,7 @@ export function TasksView({ workspaceSlug, directory, journal, onOpenPage, onTog
   }, []);
 
   const groups = useMemo(() => groupTasks(tasks, today), [tasks, today]);
-  const board = useMemo(() => weekBoard(tasks, dateKey(week), dateKey(addDays(week, 6))), [tasks, week]);
+  const board = useMemo(() => weekBoard(tasks, dateKey(week), dateKey(addDays(week, 6)), today), [tasks, week, today]);
   const counts: Record<Filter, number> = {
     open: groups.overdue.length + groups.today.length + groups.upcoming.length + groups.someday.length,
     today: groups.overdue.length + groups.today.length,
