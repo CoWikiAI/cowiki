@@ -155,6 +155,24 @@ lines.on('line', async (line) => {
           }],
         } });
       }
+      if (scenario === 'doubao-auth') {
+        // Shaped like `doubao acp serve` (Doubao CLI 2.42.1): with CoWiki's
+        // terminal=false client capabilities it advertises no auth methods and
+        // asks the person to run `doubao login` in a terminal.
+        return send({ id, result: {
+          protocolVersion: 1,
+          agentInfo: { name: 'doubao', version: '2.42.1' },
+          agentCapabilities: {
+            loadSession: true,
+            sessionCapabilities: { list: {} },
+            promptCapabilities: {},
+            mcpCapabilities: {},
+            _meta: { '_ext/session/executing_session': { v: 1 } },
+          },
+          authMethods: [],
+          _meta: { workspace: '' },
+        } });
+      }
       return send({ id, result: {
         protocolVersion: scenario === 'old-protocol' ? 0 : 1,
         agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
@@ -162,7 +180,10 @@ lines.on('line', async (line) => {
         _meta: { modelState: { currentModelId: 'fake-model' } },
       } });
     case 'session/new':
-      if (scenario === 'auth' || scenario === 'antigravity-signed-out' || scenario === 'terminal-auth-signed-out') {
+      if (scenario === 'auth' || scenario === 'antigravity-signed-out' || scenario === 'terminal-auth-signed-out' || scenario === 'doubao-auth') {
+        if (scenario === 'doubao-auth') {
+          return send({ id, error: { code: -32000, message: 'Authentication required: Run doubao login in a terminal and reconnect.' } });
+        }
         return send({ id, error: { code: -32000, message: 'Authentication required', data: 'no auth method id provided' } });
       }
       if (process.env.HERMES_EPHEMERAL_SYSTEM_PROMPT) {

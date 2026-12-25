@@ -933,6 +933,7 @@ fn sessions_are_bound_to_their_space_and_change() {
         AgentKind::Cursor,
         AgentKind::Kimi,
         AgentKind::Deepseek,
+        AgentKind::Doubao,
     ] {
         assert!(
             super::registry::native_protocol(agent).is_some(),
@@ -954,6 +955,10 @@ fn sessions_are_bound_to_their_space_and_change() {
     assert_eq!(
         super::acp::launch_args(AgentKind::Deepseek),
         Some((vec!["acp"], vec![]))
+    );
+    assert_eq!(
+        super::acp::launch_args(AgentKind::Doubao),
+        Some((vec!["acp", "serve"], vec![]))
     );
     assert!(harness
         .runtime
@@ -1438,7 +1443,7 @@ fn acp_streams_messages_tools_and_plan() {
 
 #[test]
 fn cursor_and_kimi_run_sidebar_sessions_over_acp() {
-    for agent in [AgentKind::Cursor, AgentKind::Kimi] {
+    for agent in [AgentKind::Cursor, AgentKind::Kimi, AgentKind::Doubao] {
         let harness = Harness::new("normal");
         let id = harness.create(agent, AgentMode::Live, None);
         harness.runtime.send(&id, "hi").unwrap();
@@ -1447,6 +1452,31 @@ fn cursor_and_kimi_run_sidebar_sessions_over_acp() {
         });
         assert_eq!(done.thread_id.as_deref(), Some("acp-1"), "{agent:?}");
     }
+}
+
+#[test]
+fn doubao_uses_login_command_without_acp_auth_methods() {
+    // With CoWiki's client capabilities Doubao advertises no auth methods;
+    // `session/new` asks the person to run `doubao login` in a terminal.
+    let initialized = serde_json::json!({ "authMethods": [] });
+    assert_eq!(super::acp::sign_in_method(&initialized), None);
+    let instruction =
+        super::acp::login_instruction(AgentKind::Doubao, &initialized).unwrap_or_default();
+    assert_eq!(instruction, "Run `doubao login` in a terminal");
+
+    let harness = Harness::new("doubao-auth");
+    let id = harness.create(AgentKind::Doubao, AgentMode::Live, None);
+    harness.runtime.send(&id, "hi").unwrap();
+    let failed = harness.settled(&id);
+    let error = failed.error.unwrap_or_default();
+    assert!(
+        error.contains("Run `doubao login` in a terminal, then send the message again."),
+        "{error}"
+    );
+    assert!(
+        !error.contains("Agent menu"),
+        "Doubao has no Sign in button: {error}"
+    );
 }
 
 #[test]
