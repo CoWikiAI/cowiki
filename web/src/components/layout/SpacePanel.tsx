@@ -196,7 +196,7 @@ export function SpacePanel({
             >
               <span className={cn('flex shrink-0', active ? 'text-accent' : 'text-text-tertiary')}>{n.icon}</span>
               <span style={{ flex: 1 }}>{tl(n.label)}</span>
-              {n.indicator && <span className="size-2 rounded-full bg-green" title={n.indicator} aria-hidden />}
+              {n.indicator && <span className="size-2 rounded-full bg-accent" title={n.indicator} aria-hidden />}
               {n.badge != null && n.badge > 0 && (
                 <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-bg-active px-1.5 text-caption font-semibold tabular-nums text-text-secondary">
                   {n.badge}
