@@ -933,6 +933,7 @@ fn sessions_are_bound_to_their_space_and_change() {
         AgentKind::Cursor,
         AgentKind::Kimi,
         AgentKind::Deepseek,
+        AgentKind::Qwen,
     ] {
         assert!(
             super::registry::native_protocol(agent).is_some(),
@@ -954,6 +955,10 @@ fn sessions_are_bound_to_their_space_and_change() {
     assert_eq!(
         super::acp::launch_args(AgentKind::Deepseek),
         Some((vec!["acp"], vec![]))
+    );
+    assert_eq!(
+        super::acp::launch_args(AgentKind::Qwen),
+        Some((vec!["--acp"], vec![]))
     );
     assert!(harness
         .runtime
@@ -1438,7 +1443,7 @@ fn acp_streams_messages_tools_and_plan() {
 
 #[test]
 fn cursor_and_kimi_run_sidebar_sessions_over_acp() {
-    for agent in [AgentKind::Cursor, AgentKind::Kimi] {
+    for agent in [AgentKind::Cursor, AgentKind::Kimi, AgentKind::Qwen] {
         let harness = Harness::new("normal");
         let id = harness.create(agent, AgentMode::Live, None);
         harness.runtime.send(&id, "hi").unwrap();
@@ -1447,6 +1452,49 @@ fn cursor_and_kimi_run_sidebar_sessions_over_acp() {
         });
         assert_eq!(done.thread_id.as_deref(), Some("acp-1"), "{agent:?}");
     }
+}
+
+#[test]
+fn qwen_uses_terminal_provider_setup_instead_of_acp_authenticate() {
+    // Qwen Code advertises its provider setup as a terminal auth method
+    // (`_meta.type = "terminal"`), which is not a browser Sign in flow.
+    let initialized = serde_json::json!({
+        "authMethods": [{
+            "id": "openai",
+            "name": "Use OpenAI API key",
+            "_meta": {"type": "terminal", "args": ["--auth-type=openai"]},
+        }],
+    });
+    assert_eq!(
+        super::acp::sign_in_method(AgentKind::Qwen, &initialized),
+        None
+    );
+    assert_eq!(
+        super::acp::terminal_sign_in(AgentKind::Qwen, &initialized),
+        Some("qwen --auth-type=openai".into())
+    );
+    let instruction =
+        super::acp::login_instruction(AgentKind::Qwen, &initialized).unwrap_or_default();
+    assert!(
+        instruction.contains("Run `qwen` in a terminal and use `/auth`"),
+        "{instruction}"
+    );
+
+    let harness = Harness::new("qwen-auth");
+    let id = harness.create(AgentKind::Qwen, AgentMode::Live, None);
+    harness.runtime.send(&id, "hi").unwrap();
+    let failed = harness.settled(&id);
+    let error = failed.error.unwrap_or_default();
+    assert!(
+        error.contains(
+            "Run `qwen` in a terminal and use `/auth` to sign in or configure a model provider"
+        ),
+        "{error}"
+    );
+    assert!(
+        !error.contains("Agent menu"),
+        "Qwen has no Sign in button: {error}"
+    );
 }
 
 #[test]

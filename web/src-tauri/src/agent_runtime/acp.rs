@@ -1,7 +1,8 @@
 //! Agent Client Protocol (ACP v1) adapter over stdio. Used for Antigravity
 //! CLI (`agy acp --sandbox`, checked against 1.5.14), Grok (`grok agent stdio`,
 //! checked against Grok Build 1.0.67), OpenCode (`opencode acp`), Hermes
-//! Agent (`hermes acp`), Cursor (`cursor-agent acp`), and Kimi Code (`kimi acp`).
+//! Agent (`hermes acp`), Cursor (`cursor-agent acp`), Kimi Code (`kimi acp`),
+//! and Qwen Code (`qwen --acp`).
 
 use super::contract::{AgentApproval, ApprovalKind, ToolKind, ToolStatus};
 use super::permissions::acp_option;
@@ -50,6 +51,7 @@ pub fn launch_args(agent: AgentKind) -> Option<AcpLaunch> {
         // entry point. The Windows launcher resolves `dsh.cmd` to bundled
         // Electron in Node mode before these arguments are appended.
         AgentKind::Deepseek => Some((vec!["acp"], vec![])),
+        AgentKind::Qwen => Some((vec!["--acp"], vec![])),
         _ => None,
     }
 }
@@ -92,18 +94,37 @@ fn auth_methods(initialized: &Value) -> impl Iterator<Item = &Value> {
         .flatten()
 }
 
-/// The first auth method CoWiki can run through `authenticate`. A `terminal`
-/// method (Kimi Code) only works when the client runs it in a terminal.
-pub fn sign_in_method(initialized: &Value) -> Option<&str> {
+/// Sign-in methods that need the person to run a command in their own
+/// terminal. Agents describe that either as a top-level `terminal` type
+/// (Kimi Code), via `_meta.type` (Qwen Code), or via `_meta.terminal-auth`
+/// (Copilot CLI).
+fn is_terminal_auth(method: &Value) -> bool {
+    method.get("type").and_then(Value::as_str) == Some("terminal")
+        || method.pointer("/_meta/type").and_then(Value::as_str) == Some("terminal")
+        || method.pointer("/_meta/terminal-auth").is_some()
+}
+
+/// Agents whose ACP `authenticate` is not a reliable browser sign-in for our
+/// users. Their readiness message names the CLI command to run instead.
+fn signs_in_outside_acp(agent: AgentKind) -> bool {
+    matches!(agent, AgentKind::Qwen)
+}
+
+/// The first auth method CoWiki can run through `authenticate`. Terminal
+/// methods only work when the person runs them in a terminal, and Qwen Code
+/// configures its providers through its interactive `/auth` flow.
+pub fn sign_in_method(agent: AgentKind, initialized: &Value) -> Option<&str> {
+    if signs_in_outside_acp(agent) {
+        return None;
+    }
     auth_methods(initialized)
-        .find(|method| method.get("type").and_then(Value::as_str) != Some("terminal"))
+        .find(|method| !is_terminal_auth(method))
         .and_then(|method| method.get("id").and_then(Value::as_str))
 }
 
 /// The command a `terminal` auth method asks the person to run themselves.
 pub fn terminal_sign_in(agent: AgentKind, initialized: &Value) -> Option<String> {
-    let method = auth_methods(initialized)
-        .find(|method| method.get("type").and_then(Value::as_str) == Some("terminal"))?;
+    let method = auth_methods(initialized).find(|method| is_terminal_auth(method))?;
     let words = |args: Option<&Value>| {
         args.and_then(Value::as_array)
             .into_iter()
@@ -126,10 +147,27 @@ pub fn terminal_sign_in(agent: AgentKind, initialized: &Value) -> Option<String>
         });
     let command = declared.unwrap_or_else(|| {
         let mut parts = vec![agent.command().to_string()];
-        parts.extend(words(method.get("args")));
+        // Qwen Code nests its terminal args under `_meta` (`{"type":
+        // "terminal","args":["--auth-type=openai"]}`).
+        parts.extend(words(
+            method.get("args").or_else(|| method.pointer("/_meta/args")),
+        ));
         parts
     });
     Some(command.join(" "))
+}
+
+/// A short, user-facing instruction for an Agent that is installed but not
+/// signed in. Kept independent of `can_sign_in`: some Agents only authenticate
+/// through their own CLI/app and expose no usable ACP `authenticate` method.
+pub fn login_instruction(agent: AgentKind, initialized: &Value) -> Option<String> {
+    if agent == AgentKind::Qwen {
+        return Some(
+            "Run `qwen` in a terminal and use `/auth` to sign in or configure a model provider"
+                .to_string(),
+        );
+    }
+    terminal_sign_in(agent, initialized).map(|command| format!("Run `{command}` in a terminal"))
 }
 
 pub fn is_auth_required(error: &RpcError) -> bool {
@@ -278,14 +316,14 @@ fn handshake(
         })?;
     check_initialize(&initialized).map_err(OpenError::Incompatible)?;
     let cwd = config.launch.cwd.to_string_lossy().into_owned();
-    // A terminal-only method (Kimi) has no Sign in button, so name the
-    // command to run, as the readiness probe does.
-    let terminal_only = terminal_sign_in(config.agent, &initialized)
-        .filter(|_| sign_in_method(&initialized).is_none());
+    // Terminal-only sign-in (Kimi, Copilot) and CLI-configured sign-in (Qwen)
+    // have no usable Sign in button, so name the command to run, as the
+    // readiness probe does.
+    let instruction = login_instruction(config.agent, &initialized);
     let signed_out = |error: &RpcError| {
-        is_auth_required(error).then(|| match &terminal_only {
-            Some(command) => OpenError::NeedsTerminalSignIn(format!(
-                "{label} is not signed in. Run `{command}` in a terminal, then send the message again."
+        is_auth_required(error).then(|| match &instruction {
+            Some(instruction) => OpenError::NeedsTerminalSignIn(format!(
+                "{label} is not signed in. {instruction}, then send the message again."
             )),
             None => OpenError::SignedOut(format!("{label} is not signed in")),
         })
