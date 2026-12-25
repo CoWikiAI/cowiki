@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { getStoredAuth, storeAuth } from '../auth';
+import { getStoredAuth, isRemoteAuth, storeAuth } from '../auth';
 import {
   AUTH_RETURN_PATH_STORAGE,
   buildWebGithubLoginUrl,
@@ -24,7 +24,8 @@ export function LoginPage() {
   const attemptRef = useRef(0);
 
   useEffect(() => {
-    if (getStoredAuth()) {
+    const session = getStoredAuth();
+    if (desktop ? isRemoteAuth(session) : session) {
       navigate(desktop ? '/' : returnPath, { replace: true });
     }
   }, [desktop, navigate, returnPath]);

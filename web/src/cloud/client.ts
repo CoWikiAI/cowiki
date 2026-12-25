@@ -6,6 +6,7 @@ import {
   type CloudVisibility,
 } from './session.ts';
 import type { DocumentProvenance } from '../lib/page-lineage';
+import { cloudFetch } from './transport.ts';
 
 export type CloudFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -241,7 +242,7 @@ export interface CloudClient {
 
 export function createCloudClient(
   inputSession: CloudSession,
-  fetchImpl: CloudFetch = fetch,
+  fetchImpl: CloudFetch = cloudFetch,
 ): CloudClient {
   const session = normalizeCloudSession(inputSession);
 
@@ -379,7 +380,7 @@ export interface PublicCloudClient {
 
 export function createPublicCloudClient(
   baseUrl: string,
-  fetchImpl: CloudFetch = fetch,
+  fetchImpl: CloudFetch = cloudFetch,
 ): PublicCloudClient {
   const origin = normalizeCloudOrigin(baseUrl);
 
@@ -414,7 +415,7 @@ export function createPublicCloudClient(
 export async function previewCloudInvitation(
   baseUrl: string,
   token: string,
-  fetchImpl: CloudFetch = fetch,
+  fetchImpl: CloudFetch = cloudFetch,
 ): Promise<CloudInvitationPreview> {
   const origin = baseUrl.replace(/\/$/, '');
   const response = await fetchImpl(

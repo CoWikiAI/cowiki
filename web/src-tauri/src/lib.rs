@@ -1,5 +1,6 @@
 mod agent_execution_gate;
 mod agent_runtime;
+mod cloud_api;
 mod cloud_sync;
 mod extract;
 mod html_assets;
@@ -741,6 +742,7 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             start_desktop_oauth,
+            cloud_api::cloud_api_request,
             open_external_url,
             choose_local_space_directory,
             choose_source_files,
