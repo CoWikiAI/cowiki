@@ -1,7 +1,7 @@
 # Trusted built-in plugins
 
-Daily Notes, Tasks and Flashcards contribute their Space switches and sidebar
-views through the same registry. Daily Notes also supplies the Today command.
+Daily Notes, Tasks, Flashcards and Screen time contribute sidebar views
+through the same registry. Daily Notes also supplies the Today command.
 Excalidraw remains a reader for drawing files.
 
 ## The boundary
@@ -31,6 +31,41 @@ and returning to the same cached Space cannot revive an old action, while
 ordinary rerenders do not cancel it. The same guard protects the asynchronous
 read inside ordinary page opening. An already issued create-only operation cannot be
 undone, but cannot overwrite an existing note or navigate the new Space.
+
+## Screen time (desktop only)
+
+The built-in's switch uses the host's device preference path. It is independent
+of Space settings, whether a local folder syncs or not. The view is visible by
+default but tracking is **off**. Click **Start tracking** on a Mac to opt in;
+the choice survives a restart. A dot on the sidebar marks tracking. Pause or
+hide the module to stop. Quitting CoWiki stops the sampler. No launch agent.
+Alternatively choose **… → Track for 24 hours** on macOS for a single session
+that ends at the displayed deadline or when the app exits, whichever is first.
+This does not opt the device into tracking on subsequent launches. Windows
+can display and import history, but does not have a native sampler.
+
+The native sampler checks the foreground application every five seconds while
+a local Space is available. It uses the system idle counter, not keyboard
+contents. It skips lock, missing samples, gaps over ten seconds and idle time
+after two minutes. Switches are approximate; reading without input may count
+as idle. Times are not productivity scores. A day follows the current local
+calendar; an empty period means unknown, not zero activity.
+
+Under the desktop metadata directory (not a Space), `screen-time/usage.sqlite3`
+holds app labels, start/end seconds, and optionally imported hostnames. This
+is local SQLite, not encrypted storage. Entries older than 90 days are pruned on
+access. Settings → Clear history stops tracking and deletes all records after
+confirmation. Copy Markdown includes daily app totals only. Open journal uses
+the Space's standard date page and may create it, but never inserts usage data.
+
+For history, choose an ActivityWatch JSON export (one device, up to 64 MiB)
+in Screen time settings. Only intersections of `currentwindow` and
+`afkstatus` (not-afk) events fill missing spans. Opting in **before import**
+also admits domains from the matching Chrome/Firefox watcher with an explicit
+non-incognito flag. Unknown, private and mismatched tabs do not supply sites.
+No raw URLs, tab titles or timestamps leave the app automatically. This
+does not change what ActivityWatch itself records. No Apple Screen Time
+database access, live browser scraping or background website requests.
 
 ## Contributing a view
 

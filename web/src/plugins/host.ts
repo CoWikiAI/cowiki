@@ -10,6 +10,7 @@ export interface PluginSnapshot {
   readiness: 'pending' | 'ready' | 'failed';
   /** null is never default-enabled; readiness distinguishes waiting from failure. */
   features: SpaceFeatures | null;
+  preferences?: PersonalPreferences;
 }
 
 export interface PluginTextSetting {
@@ -29,13 +30,16 @@ export interface PluginPreferenceSetting {
 }
 
 export interface PluginView {
-  tab: 'journals' | 'tasks' | 'flashcards';
+  tab: 'journals' | 'tasks' | 'flashcards' | 'screen-time';
   label: string;
   icon: LucideIcon;
+  indicator?: string;
 }
 
 export interface BuiltinPlugin {
   view?: PluginView;
+  /** Device-only switches never consult or write the Space's module flags. */
+  device?: Pick<PluginPreferenceSetting, 'value' | 'update'>;
   id: string;
   label: string;
   description: string;
@@ -98,9 +102,10 @@ export function createPluginHost({ definitions, getSnapshot, pages, now = () => 
       commands.set(id, { plugin, action });
     }
   }
-  type Availability = Pick<PluginSnapshot, 'space' | 'readiness' | 'features'>;
+  type Availability = Pick<PluginSnapshot, 'space' | 'readiness' | 'features' | 'preferences'>;
   const permitted = (plugin: BuiltinPlugin, snapshot: Availability) =>
-    !!snapshot.space?.local && snapshot.readiness === 'ready' && !!snapshot.features && plugin.enabled(snapshot.features);
+    !!snapshot.space?.local && snapshot.readiness === 'ready' && !!snapshot.features &&
+    (plugin.device ? !!snapshot.preferences && plugin.device.value(snapshot.preferences) : plugin.enabled(snapshot.features));
   const dispatch = async (id: string): Promise<boolean> => {
     const command = commands.get(id);
     const snapshot = getSnapshot();

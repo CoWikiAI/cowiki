@@ -1,3 +1,4 @@
+mod activity;
 mod agent_execution_gate;
 mod agent_runtime;
 mod cloud_sync;
@@ -740,6 +741,10 @@ async fn open_external_url(url: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            activity::activity_tracking,
+            activity::activity_read,
+            activity::activity_clear,
+            activity::activity_import,
             start_desktop_oauth,
             open_external_url,
             choose_local_space_directory,
@@ -853,6 +858,7 @@ pub fn run() {
                 })),
             });
             app.manage(engine);
+            app.manage(activity::Recorder::new(metadata_dir.join("screen-time")));
             app.manage(terminal::TerminalState::with_gate(gate.clone()));
             app.manage(gate);
 
