@@ -31,6 +31,7 @@ test('maps the supported agents to their local CLI command', () => {
   assert.equal(agentInitialCommand('cursor'), 'cursor-agent');
   assert.equal(agentInitialCommand('kimi'), 'kimi');
   assert.equal(agentInitialCommand('deepseek'), 'dsh');
+  assert.equal(agentInitialCommand('copilot'), 'copilot');
 });
 
 test('uses human-readable names for the selected default agent', () => {
@@ -43,6 +44,7 @@ test('uses human-readable names for the selected default agent', () => {
   assert.equal(agentDisplayName('cursor'), 'Cursor');
   assert.equal(agentDisplayName('kimi'), 'Kimi');
   assert.equal(agentDisplayName('deepseek'), 'DeepSeek Harness');
+  assert.equal(agentDisplayName('copilot'), 'GitHub Copilot CLI');
 });
 
 test('normalizes terminal dimensions to the PTY contract', () => {

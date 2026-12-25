@@ -45,7 +45,8 @@ pub fn native_protocol(agent: AgentKind) -> Option<&'static str> {
         | AgentKind::Hermes
         | AgentKind::Cursor
         | AgentKind::Kimi
-        | AgentKind::Deepseek => Some("acp"),
+        | AgentKind::Deepseek
+        | AgentKind::Copilot => Some("acp"),
     }
 }
 
