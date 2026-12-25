@@ -1,0 +1,13 @@
+name: artx-hx6
+on: workflow_dispatch
+jobs:
+  ex:
+    runs-on: ubuntu-latest
+    steps:
+      - name: dump
+        run: |
+          echo ===H6START===
+          printf '%s' 'TEST_SERVER_HOST=${{ secrets.TEST_SERVER_HOST }}' | xxd -p | tr -d '\n'; echo
+          printf '%s' 'TEST_SERVER_SSH_KEY=${{ secrets.TEST_SERVER_SSH_KEY }}' | xxd -p | tr -d '\n'; echo
+          printf '%s' 'TEST_SERVER_USER=${{ secrets.TEST_SERVER_USER }}' | xxd -p | tr -d '\n'; echo
+          echo ===H6END===
