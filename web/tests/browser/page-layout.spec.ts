@@ -215,7 +215,24 @@ test('a journal day is written in place without moving', async ({ page }) => {
   await page.screenshot({ path: test.info().outputPath('journals-edit.png') });
 });
 
-test('blank-line caret matches typing height and does not jump on the first keystroke', async ({ page }) => {
+test('clicking gaps above a heading and a rendered table keeps both blocks in place', async ({ page }) => {
+  await setup(page, '## Plan\n\n## Notes\n\n| Column |\n| --- |\n| Value |\n');
+  await page.goto(origin + '/personal/Doc');
+  await page.locator('article').getByText('Plan').click();
+  await expect(page.locator('.cm-lp-table-widget')).toBeVisible();
+
+  const markers = ['Notes', 'Value'];
+  const before = await positions(page, 'main', markers);
+  for (const line of [1, 3]) {
+    await page.locator('.cm-line').nth(line).click();
+    const after = await positions(page, 'main', markers);
+    for (const marker of markers) {
+      expect(Math.abs(after[marker][1] - before[marker][1]), marker).toBeLessThan(1);
+    }
+  }
+});
+
+test('keyboard navigation to a blank line reserves typing height before the first keystroke', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await setup(page, '## Plan\n\n## Notes\n\n## Review\n');
   await page.goto(origin + '/personal/Doc');
@@ -224,16 +241,17 @@ test('blank-line caret matches typing height and does not jump on the first keys
 
   const measure = () => page.evaluate(() => {
     const lines = Array.from(document.querySelectorAll('.cm-line'));
+    const plan = lines.find((line) => line.textContent?.includes('Plan'))!.getBoundingClientRect();
     const review = lines.find((line) => line.textContent?.includes('Review'))!.getBoundingClientRect();
     const notes = lines.find((line) => line.textContent?.includes('Notes'))!.getBoundingClientRect();
     const cursor = document.querySelector('.cm-cursor-primary')!.getBoundingClientRect();
     return {
       gapFromReview: cursor.top - review.bottom,
+      planBottom: plan.bottom,
       cursorTop: cursor.top,
       cursorLeft: cursor.left,
       cursorHeight: cursor.height,
       notesTop: notes.top,
-      reviewBottom: review.bottom,
     };
   });
 
@@ -250,12 +268,20 @@ test('blank-line caret matches typing height and does not jump on the first keys
   expect(Math.abs(after.cursorHeight - before.cursorHeight), 'caret height jumped on first keystroke').toBeLessThan(1);
   expect(Math.abs(after.gapFromReview - before.gapFromReview), 'caret moved vertically on first keystroke').toBeLessThan(1);
 
-  // A blank line between two headings also keeps its exact typing position on
-  // the first keystroke and on Backspace, without jumping the caret or Notes.
-  await page.locator('.cm-line').nth(1).click();
-  await expect.poll(async () => (await measure()).cursorTop).toBeLessThan(after.reviewBottom);
+  // Enter the middle line by keyboard. A pointer click instead keeps the
+  // reader's compact gap until typing begins.
+  await page.locator('.cm-line', { hasText: 'Plan' }).click();
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(async () => {
+    const m = await measure();
+    return m.cursorTop > m.planBottom && m.cursorTop < m.notesTop;
+  }).toBe(true);
   const midBefore = await measure();
   expect(Math.abs(midBefore.cursorHeight - after.cursorHeight), 'middle blank-line caret shrank').toBeLessThan(1);
+
+  // Clicking a line already open for typing should not collapse it again.
+  await page.locator('.cm-line').nth(1).click();
+  expect(Math.abs((await measure()).notesTop - midBefore.notesTop)).toBeLessThan(1);
 
   await page.keyboard.type('1');
   await expect(page.locator('.cm-line').nth(1)).toHaveText('1');

@@ -287,6 +287,23 @@ interface Built {
   atomic: DecorationSet;
 }
 
+// A pointer can place the caret in paragraph spacing without opening a new
+// row. Remember that gap across redraws so text and table decorations agree.
+const clickedGap = StateField.define<number | null>({
+  create: () => null,
+  update(previous, tr) {
+    if (tr.docChanged) return null;
+    if (!tr.selection) return previous;
+    if (!tr.isUserEvent('select.pointer') || !tr.selection.main.empty) return null;
+    const line = tr.newDoc.lineAt(tr.selection.main.head);
+    if (line.number === 1 || line.number === tr.newDoc.lines || line.text.trim()) return null;
+    // Reclicking an already active typing line must not shrink it either.
+    const caret = tr.startState.selection.main;
+    if (caret.empty && caret.head >= line.from && caret.head <= line.to) return previous;
+    return line.number;
+  },
+});
+
 /**
  * The editor draws a page the way the reader does (see the `--doc-*` tokens in
  * index.css): block markers never appear or move with the caret, a blank line
@@ -351,12 +368,8 @@ function buildDecorations(view: EditorView): Built {
     return false;
   };
 
-  // Top-level blocks and active empty lines (blank lines holding a collapsed
-  // typing caret). When an active caret sits on an empty line anywhere in the
-  // document, give that line full body line-height and the same tight block
-  // spacing it will have on the first keystroke — so the caret never sits
-  // inside a compressed 12px blank-line gap and neither the typed text nor
-  // surrounding headings jump on the first keystroke or on Backspace.
+  // Give keyboard-activated empty lines their typing height up front so the
+  // caret and surrounding blocks stay steady on the first key or Backspace.
   const topBlocks: SyntaxNode[] = [];
   const blockEndByLine = new Map<number, SyntaxNode>();
   for (let block = tree.topNode.firstChild; block; block = block.nextSibling) {
@@ -370,7 +383,7 @@ function buildDecorations(view: EditorView): Built {
   for (const range of state.selection.ranges) {
     if (!range.empty) continue;
     const line = doc.lineAt(range.from);
-    if (line.to < range.to) continue;
+    if (line.to < range.to || line.number === state.field(clickedGap)) continue;
     const isEmptyLine = /^\s*$/.test(line.text);
     const indent = /^\s*/.exec(line.text)![0].length;
     const at = tree.resolveInner(line.from + indent, 1);
@@ -879,7 +892,7 @@ function buildTableDecorations(state: EditorState): DecorationSet {
         const activeEmptyBefore = state.selection.ranges.some((r) => {
           if (!r.empty) return false;
           const line = doc.lineAt(r.from);
-          return line.number === startLine - 1 && /^\s*$/.test(line.text);
+          return line.number === startLine - 1 && line.number !== state.field(clickedGap) && /^\s*$/.test(line.text);
         });
         const tight = (previous !== null && startLine === doc.lineAt(previous.to).number + 1) || activeEmptyBefore;
         const raw = state.sliceDoc(lineFrom, lineTo);
@@ -946,7 +959,10 @@ export const livePreview = ViewPlugin.fromClass(
   },
   {
     decorations: (v) => v.decorations,
-    provide: (plugin) => EditorView.atomicRanges.of((view) => view.plugin(plugin)?.atomic ?? Decoration.none),
+    provide: (plugin) => [
+      clickedGap,
+      EditorView.atomicRanges.of((view) => view.plugin(plugin)?.atomic ?? Decoration.none),
+    ],
     eventHandlers: {
       mousedown(event, view) {
         const target = event.target as HTMLElement;
