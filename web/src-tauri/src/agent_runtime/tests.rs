@@ -933,6 +933,7 @@ fn sessions_are_bound_to_their_space_and_change() {
         AgentKind::Cursor,
         AgentKind::Kimi,
         AgentKind::Deepseek,
+        AgentKind::Workbuddy,
     ] {
         assert!(
             super::registry::native_protocol(agent).is_some(),
@@ -954,6 +955,10 @@ fn sessions_are_bound_to_their_space_and_change() {
     assert_eq!(
         super::acp::launch_args(AgentKind::Deepseek),
         Some((vec!["acp"], vec![]))
+    );
+    assert_eq!(
+        super::acp::launch_args(AgentKind::Workbuddy),
+        Some((vec!["--acp"], vec![]))
     );
     assert!(harness
         .runtime
@@ -1438,7 +1443,7 @@ fn acp_streams_messages_tools_and_plan() {
 
 #[test]
 fn cursor_and_kimi_run_sidebar_sessions_over_acp() {
-    for agent in [AgentKind::Cursor, AgentKind::Kimi] {
+    for agent in [AgentKind::Cursor, AgentKind::Kimi, AgentKind::Workbuddy] {
         let harness = Harness::new("normal");
         let id = harness.create(agent, AgentMode::Live, None);
         harness.runtime.send(&id, "hi").unwrap();
@@ -1447,6 +1452,45 @@ fn cursor_and_kimi_run_sidebar_sessions_over_acp() {
         });
         assert_eq!(done.thread_id.as_deref(), Some("acp-1"), "{agent:?}");
     }
+}
+
+#[test]
+fn workbuddy_uses_cli_login_instead_of_first_identity_provider() {
+    // WorkBuddy Code (formerly CodeBuddy) lists iOA/external/internal/selfhosted
+    // account providers. Auto-picking the first one would send everyone to iOA,
+    // so CoWiki points at the CLI's own `/login` flow instead.
+    let initialized = serde_json::json!({
+        "authMethods": [
+            {"id": "iOA", "name": "Login with iOA"},
+            {"id": "external", "name": "Login with Google/Github"},
+            {"id": "internal", "name": "Login with WeChat"},
+            {"id": "selfhosted", "name": "Login with Enterprise Domain"},
+        ],
+    });
+    assert_eq!(
+        super::acp::sign_in_method(AgentKind::Workbuddy, &initialized),
+        None
+    );
+    let instruction =
+        super::acp::login_instruction(AgentKind::Workbuddy, &initialized).unwrap_or_default();
+    assert_eq!(
+        instruction,
+        "Run `codebuddy` in a terminal and use `/login` to sign in"
+    );
+
+    let harness = Harness::new("workbuddy-auth");
+    let id = harness.create(AgentKind::Workbuddy, AgentMode::Live, None);
+    harness.runtime.send(&id, "hi").unwrap();
+    let failed = harness.settled(&id);
+    let error = failed.error.unwrap_or_default();
+    assert!(
+        error.contains("Run `codebuddy` in a terminal and use `/login` to sign in, then send the message again."),
+        "{error}"
+    );
+    assert!(
+        !error.contains("Agent menu"),
+        "WorkBuddy has no Sign in button: {error}"
+    );
 }
 
 #[test]

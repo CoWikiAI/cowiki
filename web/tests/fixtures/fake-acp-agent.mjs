@@ -155,6 +155,31 @@ lines.on('line', async (line) => {
           }],
         } });
       }
+      if (scenario === 'workbuddy-auth') {
+        // Shaped like `codebuddy --acp` (WorkBuddy Code CLI 2.191.9). Its
+        // authMethods are account providers; the first one is Tencent iOA.
+        return send({ id, result: {
+          protocolVersion: 1,
+          agentCapabilities: {
+            promptCapabilities: { image: true, embeddedContext: true },
+            mcpCapabilities: { http: true, sse: true },
+            loadSession: true,
+            delegateToolsSupport: true,
+            mainAgentSupport: false,
+            multitaskSupport: true,
+            toolModeSupport: false,
+            codeModeSupport: false,
+            metaPromptSupport: true,
+            _meta: { 'codebuddy.ai': { requestChangesDiff: true, imageLocalPath: true } },
+          },
+          authMethods: [
+            { id: 'iOA', name: 'Login with iOA', description: null },
+            { id: 'external', name: 'Login with Google/Github', description: null },
+            { id: 'internal', name: 'Login with WeChat', description: null },
+            { id: 'selfhosted', name: 'Login with Enterprise Domain', description: null },
+          ],
+        } });
+      }
       return send({ id, result: {
         protocolVersion: scenario === 'old-protocol' ? 0 : 1,
         agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
@@ -162,7 +187,7 @@ lines.on('line', async (line) => {
         _meta: { modelState: { currentModelId: 'fake-model' } },
       } });
     case 'session/new':
-      if (scenario === 'auth' || scenario === 'antigravity-signed-out' || scenario === 'terminal-auth-signed-out') {
+      if (scenario === 'auth' || scenario === 'antigravity-signed-out' || scenario === 'terminal-auth-signed-out' || scenario === 'workbuddy-auth') {
         return send({ id, error: { code: -32000, message: 'Authentication required', data: 'no auth method id provided' } });
       }
       if (process.env.HERMES_EPHEMERAL_SYSTEM_PROMPT) {
