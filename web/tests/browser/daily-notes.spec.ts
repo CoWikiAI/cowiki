@@ -382,6 +382,73 @@ test('a read-only preview needs a grant per Space and a new grant after replacem
   expect(state.calls.local_write_space_config ?? 0).toBe(0);
 });
 
+test('trial uses no Space data and report tools search only the granted snapshot', async ({ page }) => {
+  const state = await desktop(page, { allModules: true, tasksFromFiles: true });
+  state.files.set('Welcome', '# Welcome\n- [x] Release ✅ 2026-11-01\n- [x] Research ✅ 2026-10-31\n- TODO Private');
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => dialog.getByRole('button', { name, exact: true });
+  await page.goto(origin + '/personal/Welcome');
+  await openLocalPlugins(page);
+  const reads = () => state.calls.local_list_task_sources ?? 0;
+  const initial = reads();
+  await choosePlugin(page);
+  await button('Try with sample data').click();
+  await expect(dialog).toContainText('Sample data');
+  await expect(dialog).toContainText('Outline the first milestone');
+  await expect(dialog).not.toContainText('Release');
+  await expect(dialog.locator('[data-source]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(button('Try with sample data')).toBeFocused();
+  await button('Install without enabling').click();
+  await button('Manage Finished').click();
+  await button('Try with sample data').click();
+  await button('Enable').click();
+  await expect(button('Cancel')).toBeFocused();
+  expect(reads()).toBe(initial);
+  await button('Allow task reading and enable').click();
+  await button('Manage Finished').click();
+  await button('Open preview').click();
+  await expect(dialog).toContainText('Release');
+  await dialog.getByRole('button', { name: /By note/ }).click();
+  await expect(dialog.locator('[data-source]')).toHaveCount(2);
+  await button('Search').click();
+  const search = dialog.getByRole('textbox', { name: 'Search tasks or notes' });
+  await search.fill('Private');
+  await expect(dialog).toContainText('No results');
+  await search.fill('research');
+  await expect(dialog.locator('[data-source]')).toHaveCount(1);
+  await expect(dialog).toContainText('1 task completed');
+  await expect(dialog.locator('mark')).toHaveText('Research');
+  await page.keyboard.press('Escape');
+  await expect(button('Search')).toBeFocused();
+  await expect(dialog.locator('[data-source]')).toHaveCount(2);
+  expect(reads()).toBe(initial + 1);
+  expect(state.calls.local_write_page ?? 0).toBe(0);
+});
+
+test('find installed plugins by command or ID and cancel a replacement', async ({ page }) => {
+  await desktop(page, { allModules: true });
+  await page.goto(origin + '/personal/Welcome');
+  await openLocalPlugins(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  for (const id of ['alpha', 'beta', 'gamma', 'delta', 'omega']) {
+    await choosePlugin(page, { ...previewPlugin, id: 'test.' + id, entry: { ...previewPlugin.entry, label: 'Read ' + id } });
+    await button('Install without enabling').click();
+  }
+  const search = page.getByRole('searchbox', { name: 'Search plugins' });
+  await search.fill('read OMEGA');
+  const toggle = page.getByRole('switch');
+  await expect(toggle).toHaveAccessibleName('Finished · test.omega');
+  await search.fill('test.beta');
+  await expect(toggle).toHaveAccessibleName('Finished · test.beta');
+  await grantTaskAccess(page);
+  await choosePlugin(page, { ...previewPlugin, id: 'test.beta', version: '1.1.0' });
+  await expect(page.getByRole('dialog')).toContainText('v1.0.0 → v1.1.0');
+  await button('Cancel installation').click();
+  await expect(toggle).toBeChecked();
+  await expect(search).toHaveValue('test.beta');
+});
+
 test('same-title plugins stay distinct and preview cannot discard a Space draft', async ({ page }) => {
   const state = await desktop(page, { allModules: true });
   const button = (name: string) => page.getByRole('button', { name, exact: true });

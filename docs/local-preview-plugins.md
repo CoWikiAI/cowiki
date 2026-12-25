@@ -7,7 +7,7 @@ including items that have no dates. Both require three host operations.
 | Operation | Package supplies | Host controls |
 | --- | --- | --- |
 | Register a command | Package identity, version, requested permission, command ID and label | Validate, scope grants to this device and Space, register and remove the sidebar entry |
-| Query tasks | Status, optional completion window and grouping | Check access, read current Tasks, resolve dates and keep a reference to each source line |
+| Query tasks | Status, optional date filter and grouping | Check access, read current Tasks, resolve dates and keep a reference to each source line |
 | Preview | Title and ordered task and heading blocks | Render plain text, open an actual source only on click, discard stale results |
 
 The format deliberately covers only that subset of a plugin API. Adding
@@ -21,11 +21,15 @@ SDK, account, network access or edits to CoWiki are needed.
 
 Save this as `finished.json`. Open a local Space in the desktop client.
 Choose **Settings → Local plugins → Add plugin**. Choose the file and check the ID,
-version and permission, then choose **Install without enabling**.
+version and permission. **Try with sample data** uses synthetic tasks without
+reading the Space or opening notes. Go back and choose **Install without enabling**.
 Turn on **Daily wrap-up** and confirm **Allow task reading and enable**
 in that Space. Click **Finished today** in the sidebar to run
 `example.finished:show`. Click the plugin name or **…** in Settings to
 review its ID, version, sidebar command and access, or to uninstall it.
+The same details dialog offers **Try with sample data** before you grant
+access and **Open preview** once the plugin is enabled. With five or more
+plugins you can search by title, command label or package ID.
 
 ```json
 {
@@ -55,7 +59,7 @@ review its ID, version, sidebar command and access, or to uninstall it.
 | `entry` | One command. Its `id` is one segment up to 40 characters. `label` names the command and `title` names the preview. |
 | `blocks` | 1–12 blocks in display order. At least one task block. |
 | `heading` | `type`, `text` and an optional `hint` underneath. Labels, titles, headings and hints are plain text, 1–100 UTF-16 units, without control or bidirectional control characters. |
-| `tasks` | `type` and required `status` (`todo`, `doing`, `done`, `cancelled`). Optional `groupBy: "source"` groups by note. Omit for a flat list. For `done`, `groupBy: "date"` groups by completion day, and optional `completed` filters to `today` or `this-week`. |
+| `tasks` | `type` and required `status` (`todo`, `doing`, `done`, `cancelled`). Optional `groupBy: "source"` groups by note. Omit for a flat list. For `done`, `groupBy: "date"` groups by completion day, and optional `completed` filters to `today` or `this-week`. For `todo` and `doing`, optional `bucket` selects `today` or `overdue`. |
 
 Unknown fields, unsupported permissions, incompatible APIs and invalid blocks
 are rejected before replacement. To try another report, change the title,
@@ -72,12 +76,23 @@ blocks. Leaving out the date filter keeps undated tasks visible.
 ]
 ```
 
+For a list of overdue to-dos, use the following block. The host uses the same
+date rules as Tasks, including journal days and past due dates. Undated tasks
+are excluded from both buckets. Earlier API 0 clients reject the new field.
+
+```json
+{ "type": "tasks", "status": "todo", "bucket": "overdue" }
+```
+
 ## Data and lifetime
 
-- Each click queries the active local Space once, with Tasks enabled and
+- Opening an enabled plugin queries the active local Space once, with Tasks enabled and
   settings loaded. All blocks use that snapshot. A row shows task text, its
   completion date when known, and a source button. Click it to open the note
   at the line seen during the query. Rerun after editing the note.
+- **By note** and **Search** use only the rows in that report. They count
+  each source line once, even if multiple blocks include it. Search matches
+  task text and note paths. Escape returns to the previous layout.
 - Dates use the local calendar. Weeks run Monday through Sunday. As in Tasks,
   completed Logseq items can fall back to their task or journal day. An undated
   checked Markdown box does not match a completion window.

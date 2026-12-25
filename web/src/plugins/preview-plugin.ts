@@ -1,10 +1,11 @@
 import { addDays, dateKey, startOfIsoWeek } from '../lib/journal.ts';
-import { effectiveDoneDate, weekBoard, type TaskItem, type TaskStatus } from '../lib/tasks.ts';
+import { effectiveDoneDate, groupTasks, taskDay, weekBoard, type TaskItem, type TaskStatus } from '../lib/tasks.ts';
 
 interface TaskBlock {
   type: 'tasks';
   status: TaskStatus;
   completed?: 'today' | 'this-week';
+  bucket?: 'today' | 'overdue';
   groupBy?: 'date' | 'source';
 }
 
@@ -40,9 +41,10 @@ function label(value: unknown) {
 
 function validBlock(b: unknown) {
   if (record(b, 'type text hint') && b.type === 'heading') return label(b.text) && (b.hint === undefined || label(b.hint));
-  return record(b, 'type status completed groupBy') && b.type === 'tasks'
+  return record(b, 'type status completed bucket groupBy') && b.type === 'tasks'
     && ['done', 'todo', 'doing', 'cancelled'].some(status => status === b.status)
     && (b.completed === undefined || (b.status === 'done' && (b.completed === 'today' || b.completed === 'this-week')))
+    && (b.bucket === undefined || ((b.status === 'todo' || b.status === 'doing') && (b.bucket === 'today' || b.bucket === 'overdue')))
     && (b.groupBy === undefined || b.groupBy === 'source' || (b.groupBy === 'date' && b.status === 'done'));
 }
 
@@ -82,17 +84,29 @@ export function restorePlugins(raw: string | null): Installation[] {
   });
 }
 
+export interface PreviewRow {
+  text: string;
+  path: string;
+  line: number;
+  date: string | null;
+}
+
 export function previewBlocks(plugin: PreviewPlugin, tasks: TaskItem[], now: Date) {
   const monday = startOfIsoWeek(now);
+  const today = dateKey(now);
+  const buckets = plugin.entry.blocks.some(b => b.type === 'tasks' && b.bucket) ? groupTasks(tasks, today) : null;
   return plugin.entry.blocks.map((block) => {
     if (block.type === 'heading') return block;
     const range = block.completed === 'this-week' ? [monday, addDays(monday, 6)]
       : block.completed === 'today' ? [now, now] : null;
+    const pool = buckets && block.bucket ? buckets[block.bucket] : tasks;
     const rows = range ? weekBoard(tasks, dateKey(range[0]), dateKey(range[1])).done
-      : tasks.filter(t => t.status === block.status);
-    const groups = new Map<string, { text: string; path: string; line: number; date: string | null }[]>();
+      : pool.filter(t => t.status === block.status);
+    const groups = new Map<string, PreviewRow[]>();
     for (const task of rows) {
-      const date = task.status === 'done' ? effectiveDoneDate(task) : null;
+      // Match the day that put an open task in Tasks' overdue group.
+      const date = task.status === 'done' ? effectiveDoneDate(task)
+        : block.bucket === 'overdue' ? (task.due && task.due < today ? task.due : taskDay(task)) : null;
       const key = block.groupBy === 'date' ? date ?? '' : block.groupBy === 'source' ? task.path : '';
       const group = groups.get(key) ?? [];
       group.push({ text: task.text, path: task.path, line: task.line, date });
@@ -102,21 +116,30 @@ export function previewBlocks(plugin: PreviewPlugin, tasks: TaskItem[], now: Dat
   });
 }
 
-// A plugin can show the same task in several blocks. Count its source line once.
-export function previewSummary(blocks: ReturnType<typeof previewBlocks>) {
-  const lists = blocks.filter(b => b.type === 'tasks');
-  if (lists.length === 1 && lists[0].range) {
-    return { range: lists[0].range, count: lists[0].count };
-  }
-  const notes = new Set<string>();
-  const tasks = new Set<string>();
-  for (const list of lists) {
-    for (const rows of list.groups.values()) {
+// Index only the rows already returned by the package. One line can match several blocks.
+export function previewByNote(blocks: ReturnType<typeof previewBlocks>, query = '') {
+  const notes = new Map<string, (PreviewRow & { status: TaskStatus })[]>();
+  const seen = new Set<string>();
+  const term = query.trim().toLowerCase();
+  for (const block of blocks) {
+    if (block.type !== 'tasks') continue;
+    for (const rows of block.groups.values()) {
       for (const row of rows) {
-        notes.add(row.path);
-        tasks.add(row.path + ':' + row.line);
+        const key = row.path + ':' + row.line;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (term && !row.text.toLowerCase().includes(term) && !row.path.toLowerCase().includes(term)) continue;
+        const group = notes.get(row.path) ?? [];
+        group.push({ ...row, status: block.status });
+        notes.set(row.path, group);
       }
     }
   }
-  return { notes: notes.size, count: tasks.size };
+  return notes;
+}
+
+export function previewSummary(blocks: ReturnType<typeof previewBlocks>, notes = previewByNote(blocks)) {
+  const lists = blocks.filter(b => b.type === 'tasks');
+  const count = [...notes.values()].reduce((sum, rows) => sum + rows.length, 0);
+  return lists.length === 1 && lists[0].range ? { range: lists[0].range, count } : { notes: notes.size, count };
 }

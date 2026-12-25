@@ -9,7 +9,7 @@ import { isDesktopClient } from '@/runtime';
 import { conceptIdFromPath, conceptPath, isSearchableConceptPath } from '@/lib/okf-pages';
 
 /** Highlight occurrences of `q` inside `text` (case-insensitive). */
-function Highlight({ text, q }: { text: string; q: string }) {
+export function Highlight({ text, q }: { text: string; q: string }) {
   if (!q.trim()) return <>{text}</>;
   const lower = text.toLowerCase();
   const needle = q.trim().toLowerCase();
