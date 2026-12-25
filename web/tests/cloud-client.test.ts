@@ -20,6 +20,40 @@ import { cloudSpaceRoute, parseCloudRoute } from '../src/cloud/routes.ts';
 const userId = '11111111-1111-4111-8111-111111111111';
 const spaceId = '22222222-2222-4222-8222-222222222222';
 
+test('hosted desktop Cloud uses native JSON calls, preserves errors and never retries writes over WebView fetch', async (t) => {
+  const baseUrl = 'https://api.cowiki.app';
+  const calls: unknown[] = [];
+  const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Blocked by CORS'); });
+  const client = createCloudClient({ baseUrl, apiKey: 'test-only', userId, userName: 'Alice' });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  Object.assign(globalThis, { window: { __TAURI_INTERNALS__: {
+    invoke: async (cmd: string, args: unknown) => {
+      calls.push([cmd, args]);
+      if (calls.length === 1) return { status: 200, body: '{"count":3}' };
+      if (calls.length === 2) return { status: 204, body: '' };
+      if (calls.length === 3) return { status: 403, body: '{"error":"Not a member","code":"forbidden"}' };
+      throw 'Cloud unavailable';
+    },
+  } } });
+  assert.deepEqual(await client.notificationUnreadCount(), { count: 3 });
+  await client.setNotificationRead('id-1', true);
+  assert.deepEqual(calls[1], ['cloud_api_request', {
+    url: baseUrl + '/api/notifications/id-1', method: 'PATCH',
+    authorization: 'Bearer test-only', body: '{"read":true}',
+  }]);
+  await assert.rejects(client.listMembers(spaceId), (error) =>
+    error instanceof CloudApiError && error.status === 403 && error.message === 'Not a member');
+  await assert.rejects(client.markAllNotificationsRead(), /Cloud unavailable/);
+  assert.equal(network.mock.callCount(), 0);
+});
+
+test('the browser keeps using fetch for hosted Cloud', async (t) => {
+  const baseUrl = 'https://api.cowiki.app';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ count: 4 }));
+  const client = createCloudClient({ baseUrl, apiKey: 'test-only', userId, userName: 'Alice' });
+  assert.deepEqual(await client.notificationUnreadCount(), { count: 4 });
+});
+
 test('injected Cloud sessions are normalized and reject unsafe origins', () => {
   assert.deepEqual(
     normalizeCloudSession({

@@ -30,18 +30,22 @@ const TEAM_MEMBERS = [
 
 async function desktop(page: Page, files: Map<string, string>, cloud: boolean) {
   const space = { name: 'Team Space', slug: 'team', id: 'team', visibility: 'private', role: 'owner', localPath: '/Users/me/cowiki/team' };
-  await page.route('**/*', (route) => {
-    const url = route.request().url();
-    if (cloud && url.includes('/api/spaces/cloud-space-1/members')) {
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(TEAM_MEMBERS) });
-    }
-    if (cloud && url.includes('/api/notifications/unread-count')) {
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ count: 0 }) });
-    }
-    return url.startsWith(origin) ? route.continue() : route.abort();
-  });
-  await page.exposeFunction('fixtureInvoke', async (cmd: string, args?: { pageSlug?: string; content?: string }) => {
+  // WebView fetch cannot access hosted Cloud from the desktop origin.
+  await page.route('**/*', (route) => route.request().url().startsWith(origin) ? route.continue() : route.abort());
+  let directoryReads = 0;
+  await page.exposeFunction('fixtureInvoke', async (cmd: string, args?: { pageSlug?: string; content?: string; url?: string; authorization?: string }) => {
     switch (cmd) {
+      case 'cloud_api_request': {
+        if (!cloud || args?.authorization !== 'Bearer cw_test_token') return { status: 401, body: '{}' };
+        if (args.url === 'https://api.cowiki.app/api/spaces/cloud-space-1/members') {
+          directoryReads++;
+          return { status: 200, body: JSON.stringify(TEAM_MEMBERS) };
+        }
+        if (args.url === 'https://api.cowiki.app/api/notifications/unread-count') {
+          return { status: 200, body: '{"count":0}' };
+        }
+        return { status: 404, body: '{}' };
+      }
       case 'local_list_spaces': return [space];
       case 'local_list_pages': return [...files.keys()].map((path) => {
         const slug = path.replace(/\.md$/i, '');
@@ -77,14 +81,14 @@ async function desktop(page: Page, files: Map<string, string>, cloud: boolean) {
       localStorage.setItem('cowiki_user', JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', name: 'Alice Chen', mode: 'remote' }));
     }
   }, cloud);
+  return () => directoryReads;
 }
 
 test('Cloud-linked editor injects task assignment and prose @mentions cleanly in Live Preview and Reader', async ({ page }) => {
   const files = new Map([['Plan.md', '# Plan\n\n- [ ] Ship release\n\nPlease review']]);
-  await desktop(page, files, true);
-  const membersLoaded = page.waitForResponse((res) => res.url().includes('/api/spaces/cloud-space-1/members'));
+  const directoryReads = await desktop(page, files, true);
   await page.goto(origin + '/team/Plan');
-  await membersLoaded;
+  await expect.poll(directoryReads).toBeGreaterThan(0);
   await expect(page.locator('article').getByText('Ship release')).toBeVisible();
 
   // Click into the task line to start editing.

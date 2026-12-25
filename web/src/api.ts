@@ -1,4 +1,5 @@
 import { authHeaders } from './auth';
+import { cloudFetch } from './cloud/transport';
 import { apiBase, isDesktopClient } from './runtime';
 import * as localApi from './local-api';
 import type { DocumentProvenance } from './lib/page-lineage';
@@ -405,13 +406,13 @@ export interface ApiKeyCreated {
 }
 
 export async function listApiKeys(): Promise<ApiKeyInfo[]> {
-  const res = await fetch(`${BASE}/keys`, { headers: h() });
+  const res = await cloudFetch(`${BASE}/keys`, { headers: h() });
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
 
 export async function createApiKey(name: string): Promise<ApiKeyCreated> {
-  const res = await fetch(`${BASE}/keys`, {
+  const res = await cloudFetch(`${BASE}/keys`, {
     method: 'POST',
     headers: h({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ name }),
@@ -421,7 +422,7 @@ export async function createApiKey(name: string): Promise<ApiKeyCreated> {
 }
 
 export async function revokeApiKey(id: string): Promise<void> {
-  const res = await fetch(`${BASE}/keys/${id}`, {
+  const res = await cloudFetch(`${BASE}/keys/${id}`, {
     method: 'DELETE',
     headers: h(),
   });

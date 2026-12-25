@@ -9,7 +9,7 @@ npm install
 npm run dev
 ```
 
-Vite proxies `/api` to `http://localhost:3000`.
+For browser development Vite proxies `/api` to `http://127.0.0.1:8787`.
 
 ## Desktop
 
@@ -17,7 +17,11 @@ Vite proxies `/api` to `http://localhost:3000`.
 npm run desktop:dev
 ```
 
-In desktop mode, the app defaults to `http://localhost:3000/api` because there is no browser-origin `/api` proxy inside the packaged app.
+The desktop app works locally without signing in. For shared Spaces it defaults
+to `https://api.cowiki.app`. The Tauri shell sends hosted Cloud API requests
+to the production or test origin directly, without requiring WebView origins in
+the server's CORS policy. Custom origins continue to use browser fetch and must
+allow the relevant origin. Restart the desktop app after updating native code.
 
 Override the API origin with either:
 

@@ -47,6 +47,9 @@ test('desktop GitHub sign-in shows pending state, explains failures and cancella
 
   await page.addInitScript(() => {
     Object.assign(window, { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Reflect.get(window, 'fixtureInvoke')(cmd, args) } });
+    // Older desktop installs may already have a local (non-Cloud) session.
+    localStorage.setItem('cowiki_api_key', 'local_only');
+    localStorage.setItem('cowiki_user', JSON.stringify({ id: 'local', name: 'Local User', mode: 'local' }));
   });
 
   await page.goto(origin + '/login');

@@ -26,22 +26,17 @@ interface CloudFixture {
 async function desktop(page: Page, files = new Map([['Plan.md', TASKS]]), cloud?: CloudFixture) {
   const space = { name: 'My Space', slug: 'personal', id: 'personal', visibility: 'private', role: 'owner', localPath: '/Users/me/cowiki/personal' };
   await page.clock.setFixedTime(new Date(2026, 10, 24, 15, 0));
-  await page.route('**/*', (route) => {
-    const url = route.request().url();
-    if (cloud && url.includes('/api/spaces/cloud-space-1/members')) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(cloud.members),
-      });
-    }
-    if (cloud && url.includes('/api/notifications/unread-count')) {
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ count: 0 }) });
-    }
-    return url.startsWith(origin) ? route.continue() : route.abort();
-  });
+  await page.route('**/*', (route) => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   await page.exposeFunction('fixtureInvoke', async (cmd: string, args?: { pageSlug?: string; content?: string; expectedContent?: string; url?: string }) => {
     switch (cmd) {
+      case 'cloud_api_request':
+        if (cloud && args?.url === 'https://api.cowiki.app/api/spaces/cloud-space-1/members') {
+          return { status: 200, body: JSON.stringify(cloud.members) };
+        }
+        if (cloud && args?.url === 'https://api.cowiki.app/api/notifications/unread-count') {
+          return { status: 200, body: '{"count":0}' };
+        }
+        return { status: 404, body: '{}' };
       case 'local_list_spaces': return [space];
       case 'local_list_pages': return [...files.keys()].map((path) => {
         const slug = path.replace(/\.md$/i, '');
