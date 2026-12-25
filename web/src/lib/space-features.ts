@@ -130,6 +130,9 @@ export async function saveSpaceFeatures(config: {
 export interface PersonalPreferences {
   /** Save a checkpoint after a quiet spell and when the app quits (desktop). */
   autoCheckpoint: boolean;
+  /** Device-only built-ins. Showing the entry is not consent to record. */
+  hideScreenTime?: boolean;
+  recording?: boolean;
 }
 
 export interface PreferenceStorage {
@@ -149,6 +152,7 @@ export function loadPersonalPreferences(storage: PreferenceStorage): PersonalPre
     if (!value) return { ...DEFAULT_PERSONAL_PREFERENCES };
     return {
       autoCheckpoint: value.autoCheckpoint !== false,
+      ...(value.hideScreenTime === true ? { hideScreenTime: true } : value.recording === true ? { recording: true } : {}),
     };
   } catch {
     return { ...DEFAULT_PERSONAL_PREFERENCES };

@@ -126,6 +126,8 @@ import { dateKey, fromDateKey, journalTimeline } from '@/lib/journal';
 import { useTodayKey } from '@/lib/useTodayKey';
 import { ensureDatePage } from '@/lib/date-page';
 import { BUILTIN_PLUGINS } from '@/plugins/builtins';
+import { ScreenTime } from '@/plugins/activity/ScreenTime';
+import { useRecorder } from '@/plugins/activity/recorder';
 import { createPluginHost, createSpaceActivationTracker, type PluginHostOptions, type PluginSnapshot } from '@/plugins/host';
 import { createSpacePageAdapter, PluginUnavailableError } from '@/plugins/space-pages';
 import { applyTaskAssignment, applyTaskStatus, applyTaskToggle, insertTaskLine, type BoardStatus, type TaskItem } from '@/lib/tasks';
@@ -167,6 +169,7 @@ type ActiveView =
   | { kind: 'history'; workspaceSlug: string }
   | { kind: 'links'; workspaceSlug: string }
   | { kind: 'tasks'; workspaceSlug: string }
+  | { kind: 'screen-time'; workspaceSlug: string }
   /** `deck` (`Japanese/N2`) when one deck is open; `studying` during a session. */
   | { kind: 'flashcards'; workspaceSlug: string; deck?: string; studying?: true }
   | { kind: 'notifications' }
@@ -734,6 +737,7 @@ export function MainLayout() {
 
   const isLocalSpace = (ws: Workspace | null): ws is Workspace => !!ws && desktop && !!ws.localPath;
   const pluginState = (ws: Workspace | null): Omit<PluginSnapshot, 'activation'> => ({
+    preferences,
     space: ws ? { id: ws.id, local: isLocalSpace(ws) } : null,
     readiness: ws && featureLoadErrors[ws.id] ? 'failed' : ws && spaceFeatures[ws.id] ? 'ready' : 'pending',
     features: ws ? spaceFeatures[ws.id] ?? null : null,
@@ -1148,6 +1152,7 @@ export function MainLayout() {
   // current snapshot in the host rather than trusting a stale sidebar button.
   const pluginActions = pluginHost.actions(activePlugins);
   const pluginViews = pluginHost.views(activePlugins);
+  const recorder = useRecorder(pluginViews.some(view => view.tab === 'screen-time'), preferences.recording === true);
 
   const dispatchPluginAction = async (id: string) => {
     try { await pluginHost.dispatch(id); }
@@ -1236,19 +1241,19 @@ export function MainLayout() {
     editTaskInPage(task, body => applyTaskStatus(body, task, status, dateKey(new Date())));
 
   /** Today's journal entry in the active Space, created from its template when missing. */
-  const ensureTodayEntry = async (ws: Workspace) => {
+  const ensureJournalEntry = async (ws: Workspace, date = new Date()) => {
     // Leaving the Space, even to come straight back, drops a write still in flight.
     const activation = pluginSnapshot.current.activation;
     const isCurrent = () => pluginSnapshot.current.space?.id === ws.id && pluginSnapshot.current.activation === activation;
     const features = spaceFeatures[ws.id] ?? await loadSpaceFeatures(ws);
     const pages = createSpacePageAdapter(pagePorts(ws, isCurrent), isCurrent);
-    return { pages, path: await ensureDatePage(pages, features.journal, new Date(), new Date(), locale) };
+    return { pages, path: await ensureDatePage(pages, features.journal, date, new Date(), locale) };
   };
 
   const addTaskToToday = async (line: string) => {
     const ws = activeWorkspace;
     if (!ws) return;
-    const { pages, path } = await ensureTodayEntry(ws);
+    const { pages, path } = await ensureJournalEntry(ws);
     const page = await pages.read(path);
     if (page === null) throw new Error('Today’s page was removed before adding the task');
     await writePage(conceptIdFromPath(path), insertTaskLine(page, line), userBranch, ws.slug, 'wiki', page);
@@ -1389,8 +1394,9 @@ export function MainLayout() {
           setActiveView({ kind: 'flashcards', workspaceSlug: ws.slug });
           navigate('/', { replace: true });
           break;
+        case 'screen-time':
         case 'tasks':
-          setActiveView({ kind: 'tasks', workspaceSlug: ws.slug });
+          setActiveView({ kind: tab, workspaceSlug: ws.slug });
           navigate('/', { replace: true });
           break;
       }
@@ -1950,7 +1956,8 @@ export function MainLayout() {
                 onDeletePath={(path, isFolder, title) => setPathOp({ kind: 'delete', path, isFolder, title })}
                 onShowIngest={() => setShowIngest(true)}
                 onSettings={() => openSettings(isLocalSpace(activeWorkspace) ? 'space' : 'app')}
-                pluginViews={pluginViews}
+                pluginViews={pluginViews.map(view => view.tab === 'screen-time' && recorder.status === 'running'
+                  ? { ...view, indicator: t('Tracking') } : view)}
                 // Journals already provides a sidebar entry for Daily Notes.
                 pluginActions={pluginActions.filter((action) => action.id !== 'journal:today')}
                 onPluginAction={(id) => { void dispatchPluginAction(id); }}
@@ -2057,7 +2064,7 @@ export function MainLayout() {
               <ContentHeaderActions>
                 <span ref={setTopBarEnd} style={{ display: 'contents' }} />
                 {/* Flashcards read the working copy whatever version is picked. */}
-                {desktop && activeWorkspace?.localPath && activeView?.kind !== 'flashcards' && (
+                {desktop && activeWorkspace?.localPath && activeView?.kind !== 'flashcards' && activeView?.kind !== 'screen-time' && (
                   <SpaceStatusMenu
                     context={workspaceContext}
                     agentChanges={openAgentChanges}
@@ -2247,7 +2254,20 @@ export function MainLayout() {
                   local={desktop && !!activeWorkspace.localPath}
                 />
 
-              /* Link diagnostics */
+              ) : activeView?.kind === 'screen-time' && activeWorkspace ? (
+                <ScreenTime
+                  key={activeWorkspace.id}
+                  recorder={recorder}
+                  onRecording={recording => {
+                    if (recorder.until !== undefined) recorder.setUntil(undefined);
+                    else savePreferences({ ...preferences, recording });
+                  }}
+                  openJournal={journalsAvailable ? async date => {
+                    const { pages, path } = await ensureJournalEntry(activeWorkspace, date);
+                    await pages.open(path);
+                  } : undefined}
+                />
+
               ) : activeView?.kind === 'tasks' && activeWorkspace ? (
                 <div className="scroll-pane" style={{ position: 'absolute', inset: 0, padding: '36px 56px 56px' }}>
                   <TasksView
@@ -2440,7 +2460,7 @@ export function MainLayout() {
                     read={readJournal}
                     write={writeJournal}
                     registerFlush={registerJournalFlush}
-                    createToday={async () => (await ensureTodayEntry(activeWorkspace)).path}
+                    createToday={async () => (await ensureJournalEntry(activeWorkspace)).path}
                     onOpenPage={(path) => { void selectPage(activeWorkspace, conceptIdFromPath(path), path); }}
                     onWikilink={(target) => { void openWikilink(target); }}
                     loadAsset={canReadAssets ? loadAssetFrom : undefined}
@@ -2464,7 +2484,7 @@ export function MainLayout() {
                           read={readJournal}
                           write={writeJournal}
                           registerFlush={registerJournalFlush}
-                          createToday={async () => (await ensureTodayEntry(activeWorkspace)).path}
+                          createToday={async () => (await ensureJournalEntry(activeWorkspace)).path}
                           onOpenPage={(path) => { void selectPage(activeWorkspace, conceptIdFromPath(path), path); }}
                           onWikilink={(target) => { void openWikilink(target); }}
                           onFinishEdit={() => setHomeRefreshTick((tick) => tick + 1)}
