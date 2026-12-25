@@ -31,6 +31,7 @@ impl Recorder {
         }
     }
 
+    #[cfg(any(target_os = "macos", test))]
     fn start(&self, at: i64) -> Result<u64, String> {
         let mut session = self.session.lock().unwrap();
         let db = open(&self.dir)?;
@@ -48,6 +49,7 @@ impl Recorder {
         session.generation += 1;
     }
 
+    #[cfg(any(target_os = "macos", test))]
     fn is_current(&self, id: u64) -> bool {
         let s = self.session.lock().unwrap();
         s.generation == id && s.recording.is_some()
@@ -69,6 +71,7 @@ impl Recorder {
         true
     }
 
+    #[cfg(any(target_os = "macos", test))]
     fn observe(&self, id: u64, at: i64, app: Option<String>) -> Result<(), String> {
         let mut session = self.session.lock().unwrap();
         if session.generation != id {
@@ -220,6 +223,7 @@ pub fn activity_clear(recorder: State<'_, Recorder>) -> Result<(), String> {
 #[derive(Default)]
 struct Clock(Option<(i64, String)>);
 
+#[cfg(any(target_os = "macos", test))]
 impl Clock {
     fn tick(&mut self, at: i64, app: Option<String>) -> Option<Span> {
         let old = self.0.take();
@@ -229,6 +233,7 @@ impl Clock {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn active(idle: f64, locked: bool, on_console: bool) -> bool {
     (0.0..120.0).contains(&idle) && !locked && on_console
 }
