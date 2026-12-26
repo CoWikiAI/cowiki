@@ -58,7 +58,7 @@ export function parseWikilink(raw: string): WikilinkTarget {
   };
 }
 
-function directoryOf(path: string): string {
+export function directoryOf(path: string): string {
   const index = path.lastIndexOf('/');
   return index < 0 ? '' : path.slice(0, index);
 }
@@ -67,7 +67,7 @@ function basename(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1);
 }
 
-function joinRelative(directory: string, relative: string): string {
+export function joinRelative(directory: string, relative: string): string {
   const parts = directory ? directory.split('/') : [];
   for (const part of relative.split('/')) {
     if (!part || part === '.') continue;

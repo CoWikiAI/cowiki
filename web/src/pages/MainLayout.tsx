@@ -132,6 +132,8 @@ import { createPluginHost, createSpaceActivationTracker, type PluginHostOptions,
 import { createSpacePageAdapter, PluginUnavailableError } from '@/plugins/space-pages';
 import { applyTaskAssignment, applyTaskStatus, applyTaskToggle, insertTaskLine, type BoardStatus, type TaskItem } from '@/lib/tasks';
 import { flattenPages, parseWikilink, resolveWikilinkPath } from '@/lib/wikilinks';
+import { resolveMarkdownLink } from '@/lib/markdown-links';
+import { lineForAnchor } from '@/lib/page-anchors';
 import { obsidianToReaderMarkdown, renderedLineOffset } from '@/lib/obsidian-markdown';
 import { pageFileName } from '@/lib/page-names';
 import { renameDestination, renameValueUnchanged } from '@/lib/rename-path';
@@ -1159,17 +1161,30 @@ export function MainLayout() {
     catch (error) { setMessage({ text: error instanceof Error ? error.message : String(error), type: 'error' }); }
   };
 
+  /** Open a linked page at its heading or block; a missing page leaves this one open. */
+  const openLinkedPage = async (ws: Workspace, path: string, fragment: string | null) => {
+    const conceptId = conceptIdFromPath(path);
+    const page = await getPage(conceptId, userBranch, ws.slug, 'wiki').catch(() => null);
+    if (!page) {
+      setMessage({ text: `Page "${conceptId}" not found`, type: 'error' });
+      return;
+    }
+    const line = lineForAnchor(page.body, fragment);
+    if (path === viewedPagePath && line === undefined) return;
+    await selectPage(ws, conceptId, path, true, undefined, line);
+  };
+
   /** Navigate like Obsidian: resolve by name anywhere, create the note if missing. */
   const openWikilink = async (raw: string) => {
     const ws = activeWorkspace;
     if (!ws) return;
     const currentPath = activeView?.kind === 'page' ? (activeView.path ?? conceptPath(activeView.slug)) : null;
-    const resolved = resolveWikilinkPath(raw, activeFlatPages, currentPath);
+    const { page, heading, block } = parseWikilink(raw);
+    const resolved = page ? resolveWikilinkPath(raw, activeFlatPages, currentPath) : currentPath;
     if (resolved) {
-      await selectPage(ws, conceptIdFromPath(resolved), resolved);
+      await openLinkedPage(ws, resolved, block ? `^${block}` : heading);
       return;
     }
-    const { page } = parseWikilink(raw);
     if (!page) return;
     if (!isLocalSpace(ws)) {
       setMessage({ text: `Page "${page}" not found`, type: 'error' });
@@ -1191,6 +1206,11 @@ export function MainLayout() {
   };
 
   const viewedPagePath = activeView?.kind === 'page' ? (activeView.path ?? conceptPath(activeView.slug)) : '';
+  /** Open a Markdown path relative to the page that contains the link. */
+  const openMarkdownLink = async (href: string, fromPath = viewedPagePath) => {
+    const target = resolveMarkdownLink(href, fromPath);
+    if (activeWorkspace && target) await openLinkedPage(activeWorkspace, target.path, target.fragment);
+  };
   const viewedSpaceSlug = activeWorkspace?.slug ?? '';
   const canReadAssets = isLocalSpace(activeWorkspace);
   /** An attachment referenced from `fromPath`, as a displayable URL. */
@@ -1297,6 +1317,7 @@ export function MainLayout() {
 
   const readerCallbacks: ReaderCallbacks = {
     onWikilink: (target) => { void openWikilink(target); },
+    onMarkdownLink: (href) => { void openMarkdownLink(href); },
     loadAsset: canReadAssets ? loadAssetUrl : undefined,
     onToggleTask: canReadAssets && versionSelection.kind === 'working' ? (line) => { void toggleReaderTask(line); } : undefined,
   };
@@ -2388,6 +2409,7 @@ export function MainLayout() {
                       ? <PageByline name={activeView.content.edited_by} editedAt={activeView.content.edited_at} />
                       : undefined}
                     onWikilink={(target) => { void openWikilink(target); }}
+                    onMarkdownLink={(href) => { void openMarkdownLink(href); }}
                     loadImage={canReadAssets ? loadAssetUrl : undefined}
                     getPageSlugs={() => (activeWorkspace ? collectSlugs(spacePages[activeWorkspace.id] || []) : [])}
                     getMentionSource={getMentionSource}
@@ -2463,6 +2485,7 @@ export function MainLayout() {
                     createToday={async () => (await ensureJournalEntry(activeWorkspace)).path}
                     onOpenPage={(path) => { void selectPage(activeWorkspace, conceptIdFromPath(path), path); }}
                     onWikilink={(target) => { void openWikilink(target); }}
+                    onMarkdownLink={(href, fromPath) => { void openMarkdownLink(href, fromPath); }}
                     loadAsset={canReadAssets ? loadAssetFrom : undefined}
                     getPageSlugs={() => collectSlugs(spacePages[activeWorkspace.id] || [])}
                     getMentionSource={getMentionSource}
@@ -2487,6 +2510,7 @@ export function MainLayout() {
                           createToday={async () => (await ensureJournalEntry(activeWorkspace)).path}
                           onOpenPage={(path) => { void selectPage(activeWorkspace, conceptIdFromPath(path), path); }}
                           onWikilink={(target) => { void openWikilink(target); }}
+                          onMarkdownLink={(href, fromPath) => { void openMarkdownLink(href, fromPath); }}
                           onFinishEdit={() => setHomeRefreshTick((tick) => tick + 1)}
                           loadAsset={canReadAssets ? loadAssetFrom : undefined}
                           getPageSlugs={() => collectSlugs(spacePages[activeWorkspace.id] || [])}

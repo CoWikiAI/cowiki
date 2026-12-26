@@ -14,12 +14,15 @@ import type { Components } from 'react-markdown';
 import { CALLOUT_SEP, calloutOf } from '@/lib/callouts';
 import { C } from '@/lib/design';
 import { assigneeFromHref, wikilinkFromHref } from '@/lib/obsidian-markdown';
+import { isInternalPageHref } from '@/lib/markdown-links';
 import { openExternalUrl } from '@/external-links';
 import { HighlightedCode } from './HighlightedCode';
 
 export interface ReaderCallbacks {
   /** Navigate to a wikilink target (raw `[[…]]` inner text). */
   onWikilink?: (target: string) => void;
+  /** Open a Markdown link to another page or a heading in this Space. */
+  onMarkdownLink?: (href: string) => void;
   /** Resolve a local attachment reference to a displayable URL. */
   loadAsset?: (src: string) => Promise<string>;
   /** Toggle the task on a 1-based line of the rendered Markdown. */
@@ -47,7 +50,7 @@ function AssetImage({ src, alt, loadAsset, ...rest }: ImgHTMLAttributes<HTMLImag
     return () => { cancelled = true; };
   }, [raw, remote, loadAsset]);
 
-  if (remote) return <img src={raw} alt={alt} loading="lazy" {...rest} />;
+  if (remote || !loadAsset) return <img src={raw} alt={alt} loading="lazy" {...rest} />;
   const current = resolved?.src === raw ? resolved : null;
   if (current?.url) return <img src={current.url} alt={alt} loading="lazy" {...rest} />;
   return (
@@ -65,7 +68,7 @@ function AssetImage({ src, alt, loadAsset, ...rest }: ImgHTMLAttributes<HTMLImag
   );
 }
 
-function WikiAnchor({ href, children, onWikilink, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { onWikilink?: (target: string) => void }) {
+function WikiAnchor({ href, children, onWikilink, onMarkdownLink, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & Pick<ReaderCallbacks, 'onWikilink' | 'onMarkdownLink'>) {
   const assignee = assigneeFromHref(href);
   if (assignee !== null) {
     return <span className="reader-assignee">@{assignee}</span>;
@@ -101,6 +104,21 @@ function WikiAnchor({ href, children, onWikilink, ...rest }: AnchorHTMLAttribute
       </a>
     );
   }
+  if (isInternalPageHref(href)) {
+    return (
+      <a
+        {...rest}
+        href={href}
+        className="wikilink"
+        onClick={(event) => {
+          event.preventDefault();
+          onMarkdownLink?.(href);
+        }}
+      >
+        {children}
+      </a>
+    );
+  }
   return <a {...rest} href={href}>{children}</a>;
 }
 
@@ -129,8 +147,8 @@ type WithNode<T> = T & { node?: unknown };
 
 function ReaderAnchor({ node, ...props }: WithNode<AnchorHTMLAttributes<HTMLAnchorElement>>) {
   void node;
-  const { onWikilink } = useContext(ObsidianReaderContext);
-  return <WikiAnchor {...props} onWikilink={onWikilink} />;
+  const { onWikilink, onMarkdownLink } = useContext(ObsidianReaderContext);
+  return <WikiAnchor {...props} onWikilink={onWikilink} onMarkdownLink={onMarkdownLink} />;
 }
 
 function ReaderImage({ node, ...props }: WithNode<ImgHTMLAttributes<HTMLImageElement>>) {

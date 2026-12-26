@@ -252,7 +252,7 @@ export const editorTheme = EditorView.theme({
     textDecorationColor: 'color-mix(in srgb, currentColor 30%, transparent)',
     cursor: 'pointer',
   },
-  '.cm-lp-wikilink': { color: C.accent },
+  '.cm-lp-wikilink, .cm-lp-link[data-lp-href]:not([data-lp-href*=":"])': { color: C.accent },
 
   // Autocomplete popup
   '.cm-tooltip.cm-tooltip-autocomplete': {

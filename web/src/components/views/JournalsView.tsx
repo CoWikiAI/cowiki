@@ -45,6 +45,7 @@ interface JournalsViewProps {
   createToday: () => Promise<string>;
   onOpenPage: (path: string) => void;
   onWikilink?: (target: string) => void;
+  onMarkdownLink?: (href: string, fromPath: string) => void;
   loadAsset?: (fromPath: string, src: string) => Promise<string>;
   getPageSlugs?: () => string[];
   getMentionSource?: () => MemberMentionSource | null | undefined;
@@ -188,7 +189,7 @@ interface EditSession {
 
 /** One day of the journal, read and written in place (Journals, and Home's today). */
 export function JournalDay({
-  entry, today, read, write, registerFlush, createToday, onOpenPage, onWikilink, loadAsset, getPageSlugs, getMentionSource, onSettled, onFinishEdit,
+  entry, today, read, write, registerFlush, createToday, onOpenPage, onWikilink, onMarkdownLink, loadAsset, getPageSlugs, getMentionSource, onSettled, onFinishEdit,
 }: JournalDayProps) {
   const { t, locale, intl } = useI18n();
   // undefined while loading; null when today's file does not exist yet.
@@ -344,6 +345,7 @@ export function JournalDay({
             onBlur={() => { void finishEdit(); }}
             onEscape={() => { void finishEdit(); }}
             onWikilink={async (target) => { if (await flush()) onWikilink?.(target); }}
+            onMarkdownLink={async (href) => { if (await flush()) onMarkdownLink?.(href, entry.path); }}
             loadImage={loadAsset ? (src) => loadAsset(entry.path, src) : undefined}
             getPageSlugs={getPageSlugs}
             getMentionSource={getMentionSource}
@@ -364,6 +366,7 @@ export function JournalDay({
           ) : shownText ? (
             <ObsidianReaderContext.Provider value={{
               onWikilink,
+              onMarkdownLink: onMarkdownLink ? (href) => onMarkdownLink(href, entry.path) : undefined,
               loadAsset: loadAsset ? (src) => loadAsset(entry.path, src) : undefined,
               onToggleTask: (line) => { void toggleTask(line); },
             }}>
