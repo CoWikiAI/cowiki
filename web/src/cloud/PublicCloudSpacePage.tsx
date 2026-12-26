@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Globe2 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { PageReader } from '../components/PageReader';
 import { PageInfoHeaderToggle } from '../components/PageLineage';
 import { splitSystemFrontmatter } from '../lib/page-frontmatter';
 import { pageLineage } from '../lib/page-lineage';
@@ -12,6 +11,7 @@ import {
   type CloudTree,
   type PublicCloudSpace,
 } from './client';
+import { CloudPageReader } from './CloudPageReader';
 import { resolveInitialCloudPage } from './cloud-shell-model';
 
 export function PublicCloudSpacePage() {
@@ -152,8 +152,10 @@ export function PublicCloudSpacePage() {
         </header>
         <div className="relative min-h-0 flex-1">
           {documentPath && content?.path === documentPath ? (
-            <PageReader
+            <CloudPageReader
               key={slug + ':' + content.path + ':' + content.oid}
+              path={content.path}
+              routeFor={(path) => publicDocumentRoute(slug, path)}
               body={splitSystemFrontmatter(content.content).body}
               lineage={activeLineage ?? undefined}
               infoOpen={infoOpen}

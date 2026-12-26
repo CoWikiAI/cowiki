@@ -43,7 +43,7 @@ interface PageReaderProps {
   /** Scroll position to open at, e.g. where the editor was when editing stopped. */
   initialScrollTop?: number;
   /** 1-based line inside `body` to scroll to and briefly highlight (e.g. jumping from Tasks). */
-  targetLine?: { line: number; seq: number };
+  targetLine?: { line: number; seq: number | string };
 }
 
 export function PageReader({

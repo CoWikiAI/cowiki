@@ -57,6 +57,7 @@ export const PageEditor = forwardRef<PageEditorHandle, {
   /** Exit edit mode (pending changes are flushed first). */
   onDone: () => void;
   onWikilink?: (target: string) => void;
+  onMarkdownLink?: (href: string) => void;
   loadImage?: (src: string) => Promise<string>;
   getPageSlugs?: () => string[];
   getMentionSource?: () => MemberMentionSource | null | undefined;
@@ -73,6 +74,7 @@ export const PageEditor = forwardRef<PageEditorHandle, {
   onExternalDeleted,
   onDone,
   onWikilink,
+  onMarkdownLink,
   loadImage,
   getPageSlugs,
   getMentionSource,
@@ -288,6 +290,7 @@ export const PageEditor = forwardRef<PageEditorHandle, {
             onDocChanged={handleDocChanged}
             onRequestSave={() => { void flush(true); }}
             onWikilink={handleWikilink}
+            onMarkdownLink={async (href) => { await flush(); onMarkdownLink?.(href); }}
             loadImage={loadImage}
             getPageSlugs={getPageSlugs}
             getMentionSource={getMentionSource}

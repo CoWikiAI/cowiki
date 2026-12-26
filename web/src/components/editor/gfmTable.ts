@@ -116,7 +116,7 @@ export function tableCellOffset(
   return cell ? offset + cell.start : offset;
 }
 
-const INLINE_SOURCE = /`([^`]+)`|\[\[([^\][|]+?)(?:\|([^\]]+))?\]\]|\[([^\]]+)\]\(([^)\s]+)\)|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*([^*]+)\*|_([^_]+)_/.source;
+const INLINE_SOURCE = /`([^`]+)`|\[\[([^\][|]+?)(?:\|([^\]]+))?\]\]|\[([^\]]+)\]\((<[^>]+>|[^)\s]+)\)|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*([^*]+)\*|_([^_]+)_/.source;
 
 /** Tokenise common inline Markdown inside a table cell. */
 export function tokenizeCell(text: string): InlineToken[] {
@@ -134,7 +134,7 @@ export function tokenizeCell(text: string): InlineToken[] {
       const label = (match[3] ?? match[2]).trim();
       tokens.push({ kind: 'wikilink', label, target });
     } else if (match[4] !== undefined && match[5] !== undefined) {
-      tokens.push({ kind: 'link', label: match[4], href: match[5] });
+      tokens.push({ kind: 'link', label: match[4], href: match[5].replace(/^<|>$/g, '') });
     } else if (match[6] !== undefined || match[7] !== undefined) {
       tokens.push({ kind: 'strong', children: tokenizeCell(match[6] ?? match[7]) });
     } else if (match[8] !== undefined) {

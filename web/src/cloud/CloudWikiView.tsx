@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { PageReader } from '../components/PageReader';
 import { PageInfoHeaderToggle } from '../components/PageLineage';
 import { splitSystemFrontmatter } from '../lib/page-frontmatter';
 import type { CloudClient, CloudContent, CloudSpace, CloudTree } from './client';
 import { resolveInitialCloudPage } from './cloud-shell-model';
 import { CloudNotice } from './CloudHome';
+import { CloudPageReader } from './CloudPageReader';
 import { CloudQuickSetup } from './CloudQuickSetup';
 import { cloudSpaceRoute } from './routes';
 import { pageLineage } from '../lib/page-lineage';
@@ -14,7 +14,6 @@ import {
   CommentsHeaderToggle,
   CommentsPanel,
   CommentsProvider,
-  commentMarkdownComponents,
 } from '../components/PageCommentsLayer';
 import { cloudPageCommentStore } from '../lib/page-comment-store';
 
@@ -108,8 +107,10 @@ export function CloudWikiView({
             source={splitSystemFrontmatter(currentContent.content).body}
             articleRef={articleRef}
           >
-            <PageReader
+            <CloudPageReader
               key={space.id + ':' + currentContent.path + ':' + currentContent.oid}
+              path={currentContent.path}
+              routeFor={(path) => cloudSpaceRoute(space.id, 'wiki', path)}
               toolbar={(
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   <CommentsHeaderToggle style={{
@@ -141,7 +142,6 @@ export function CloudWikiView({
               )}
               onOpenReview={(id) => navigate(cloudSpaceRoute(space.id, 'reviews', id))}
               articleRef={articleRef}
-              markdownComponents={commentMarkdownComponents}
               aside={<CommentsPanel />}
             />
           </CommentsProvider>

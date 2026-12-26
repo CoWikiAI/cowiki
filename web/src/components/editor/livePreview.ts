@@ -17,6 +17,8 @@ import {
 /** Editor-level callbacks the host app provides (wikilink navigation). */
 export interface LivePreviewConfig {
   onWikilink?: (target: string) => void;
+  /** Follow a Markdown link to a page or heading in this Space. */
+  onMarkdownLink?: (href: string) => void;
   /** Resolve a local attachment (relative path or `![[name]]`) to a displayable URL. */
   loadImage?: (src: string) => Promise<string>;
 }
@@ -166,10 +168,8 @@ function appendInlineTokens(parent: HTMLElement, tokens: InlineToken[]) {
       case 'link': {
         const a = document.createElement('a');
         a.className = 'cm-lp-link';
-        if (/^https?:\/\//i.test(token.href)) {
-          a.href = token.href;
-          a.dataset.lpHref = token.href;
-        }
+        a.dataset.lpHref = token.href;
+        if (/^https?:\/\//i.test(token.href)) a.href = token.href;
         a.textContent = token.label;
         parent.appendChild(a);
         break;
@@ -232,23 +232,9 @@ class TableWidget extends WidgetType {
     wrap.addEventListener('mousedown', (event) => {
       if (event.button !== 0) return;
       const target = event.target as HTMLElement | null;
-      const link = target?.closest('.cm-lp-link[data-lp-href]') as HTMLElement | null;
-      if (link) {
-        event.preventDefault();
-        event.stopPropagation();
-        const href = link.getAttribute('data-lp-href')!;
-        if (/^https?:\/\//i.test(href)) window.open(href, '_blank', 'noopener');
-        return;
-      }
-      const wiki = target?.closest('.cm-lp-wikilink[data-lp-wikilink]') as HTMLElement | null;
-      if (wiki) {
-        event.preventDefault();
-        event.stopPropagation();
-        view.state.facet(livePreviewConfig).onWikilink?.(wiki.getAttribute('data-lp-wikilink')!);
-        return;
-      }
       event.preventDefault();
       event.stopPropagation();
+      if (followLink(view, target)) return;
       const basePos = view.posAtDOM(wrap);
       const cell = target?.closest('th, td') as HTMLElement | null;
       const rel = cell
@@ -523,7 +509,7 @@ function buildDecorations(view: EditorView): Built {
               if (textTo > textFrom) {
                 decos.push(Decoration.mark({
                   class: 'cm-lp-link',
-                  attributes: url ? { 'data-lp-href': state.sliceDoc(url.from, url.to) } : {},
+                  attributes: url ? { 'data-lp-href': state.sliceDoc(url.from, url.to).replace(/^<|>$/g, '') } : {},
                 }).range(textFrom, textTo));
               }
             }
@@ -912,6 +898,18 @@ export const livePreviewTables = StateField.define<DecorationSet>({
 
 // ── Click handling ───────────────────────────────────────────────────
 
+/** Follow the rendered link under `target`; false when there is none. */
+function followLink(view: EditorView, target: HTMLElement | null): boolean {
+  const link = target?.closest<HTMLElement>('[data-lp-href], [data-lp-wikilink]');
+  if (!link) return false;
+  const { lpHref = '', lpWikilink } = link.dataset;
+  const { onWikilink, onMarkdownLink } = view.state.facet(livePreviewConfig);
+  if (lpWikilink !== undefined) onWikilink?.(lpWikilink);
+  else if (/^https?:\/\//i.test(lpHref)) window.open(lpHref, '_blank', 'noopener');
+  else onMarkdownLink?.(lpHref);
+  return true;
+}
+
 /** Toggle the `[ ]`/`[x]`/`[/]`/`[-]` marker that starts at the widget's position. */
 function toggleCheckbox(view: EditorView, pos: number): boolean {
   const text = view.state.sliceDoc(pos, pos + 3);
@@ -953,18 +951,7 @@ export const livePreview = ViewPlugin.fromClass(
         if (target.classList.contains('cm-lp-checkbox')) {
           return toggleCheckbox(view, view.posAtDOM(target));
         }
-        const link = target.closest('.cm-lp-link[data-lp-href]') as HTMLElement | null;
-        if (link) {
-          const href = link.getAttribute('data-lp-href')!;
-          if (/^https?:\/\//.test(href)) window.open(href, '_blank', 'noopener');
-          return true;
-        }
-        const wiki = target.closest('.cm-lp-wikilink[data-lp-wikilink]') as HTMLElement | null;
-        if (wiki) {
-          view.state.facet(livePreviewConfig).onWikilink?.(wiki.getAttribute('data-lp-wikilink')!);
-          return true;
-        }
-        return false;
+        return event.button === 0 && followLink(view, target);
       },
     },
   },
