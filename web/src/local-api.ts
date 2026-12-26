@@ -289,6 +289,11 @@ export function deletePath(spaceSlug: string, path: string): Promise<void> {
   return invoke('local_delete_path', { spaceSlug, path });
 }
 
+/** Copies a file or folder beside the original and resolves to the new bundle-relative path. */
+export function duplicatePath(spaceSlug: string, path: string): Promise<string> {
+  return invoke('local_duplicate_path', { spaceSlug, path });
+}
+
 export type CloudSyncState =
   | 'unlinked'
   | 'dirty'

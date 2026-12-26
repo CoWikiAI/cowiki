@@ -268,6 +268,12 @@ export async function deletePath(workspaceSlug: string, _branch: string, path: s
   return localApi.deletePath(workspaceSlug, path);
 }
 
+/** Copy a file or folder beside the original. Resolves to the new bundle-relative path. */
+export async function duplicatePath(workspaceSlug: string, path: string): Promise<string> {
+  requireDesktop('Copying local paths');
+  return localApi.duplicatePath(workspaceSlug, path);
+}
+
 // ── Ingest & Sources ──
 
 export async function ingest(sourceType: string, content: string, _branch: string, filename: string | undefined, workspaceSlug: string) {

@@ -1,22 +1,29 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import {
-  ChevronRight, FileText, Folder,
+  ChevronRight, FileText, Folder, Copy, Files,
   MoreHorizontal, Plus, FolderPlus, Settings, House, GitPullRequest, Users, History,
   FileCode, Pencil, Trash2, Search,
   PanelLeft, CalendarDays,
 } from 'lucide-react';
 import type { Workspace, PageMeta, SourceItem } from '../../api';
 import { SearchModal } from '../SearchModal';
+import { useDragAutoScroll } from '@/hooks/use-drag-auto-scroll';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {
+  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger,
+} from '@/components/ui/context-menu';
 import { APP_HEADER_HEIGHT, C, colorForSpaceId, shadows } from '@/lib/design';
 import { modifierKey } from '@/lib/platform';
 import { conceptIdFromPath, visiblePageTree } from '@/lib/okf-pages';
+import { canMovePath, dropFolderForRow, TREE_DRAG_TYPE } from '@/lib/sidebar-tree';
 import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/I18nContext';
 import type { PluginAction, PluginView } from '@/plugins/host';
 import { spaceAvatarGlyph } from '@/lib/space-avatar';
+
+const FOLDER_HOVER_DELAY_MS = 500;
 
 /** 'home' is the Space's start page; 'wiki' means a page or Source is open. */
 export type NavTab = 'home' | 'wiki' | PluginView['tab'] | 'reviews' | 'members' | 'history' | 'links' | `plugin:${string}`;
@@ -42,6 +49,10 @@ interface SpacePanelProps {
   /** path is the stable bundle-relative path. */
   onRenamePath: (path: string, isFolder: boolean, title: string) => void;
   onDeletePath: (path: string, isFolder: boolean, title: string) => void;
+  onDuplicatePath?: (path: string, isFolder: boolean, title: string) => void;
+  onCopyPath?: (path: string) => void;
+  /** Move a page or folder into `targetFolder` (`''` is the Space root). */
+  onMovePath?: (from: string, targetFolder: string) => void;
   onShowIngest: () => void;
   /** Open Settings on this Space's group (the gear at the foot of the sidebar). */
   onSettings?: () => void;
@@ -76,6 +87,9 @@ export function SpacePanel({
   onAddFolderInFolder,
   onRenamePath,
   onDeletePath,
+  onDuplicatePath,
+  onCopyPath,
+  onMovePath,
   onShowIngest,
   onSettings,
   pluginViews = [],
@@ -90,6 +104,9 @@ export function SpacePanel({
 }: SpacePanelProps) {
   const { t, tl } = useI18n();
   const [searchOpen, setSearchOpen] = useState(false);
+  const [draggingPath, setDraggingPath] = useState<string | null>(null);
+  const [dropFolder, setDropFolder] = useState<string | null>(null);
+  const treeScrollRef = useDragAutoScroll<HTMLDivElement>(draggingPath !== null);
   const hasWorkspace = !!workspace;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -130,6 +147,50 @@ export function SpacePanel({
 
   const wikiActive = activeTab === 'wiki';
   const spaceColor = colorForSpaceId(workspace.id || workspace.slug);
+
+  // Browsers hide drag data until drop, so prefer the path recorded at dragstart.
+  const draggedPath = (event: React.DragEvent) => draggingPath
+    || event.dataTransfer.getData(TREE_DRAG_TYPE)
+    || event.dataTransfer.getData('text/plain');
+
+  const treeDrag: TreeDrag | undefined = !readOnly && onMovePath ? {
+    draggingPath,
+    dropFolder,
+    start: (event, path) => {
+      event.dataTransfer.setData(TREE_DRAG_TYPE, path);
+      event.dataTransfer.setData('text/plain', path);
+      event.dataTransfer.effectAllowed = 'move';
+      setDraggingPath(path);
+    },
+    end: () => {
+      setDraggingPath(null);
+      setDropFolder(null);
+    },
+    over: (event, targetFolder) => {
+      // The innermost row decides; outer drop zones must not override it.
+      event.stopPropagation();
+      const from = draggedPath(event);
+      if (!from || !canMovePath(from, targetFolder)) {
+        setDropFolder(null);
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      setDropFolder(targetFolder);
+    },
+    leave: (event, targetFolder) => {
+      if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+      setDropFolder((current) => (current === targetFolder ? null : current));
+    },
+    drop: (event, targetFolder) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const from = draggedPath(event);
+      setDropFolder(null);
+      setDraggingPath(null);
+      if (from && canMovePath(from, targetFolder)) onMovePath(from, targetFolder);
+    },
+  } : undefined;
 
   return (
     <aside style={panelStyle}>
@@ -207,15 +268,14 @@ export function SpacePanel({
         })}
       </div>
 
-      {/* Tree content — always visible regardless of active tab */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '4px 8px' }}>
-        {/* Search — opens the palette (⌘K / Ctrl+K) */}
-        {!readOnly && (
+      {/* Search stays fixed while the content tree scrolls below it. */}
+      {!readOnly && (
+        <div style={{ padding: '10px 10px 0', flexShrink: 0 }}>
           <button
             onClick={() => setSearchOpen(true)}
             style={{
-              display: 'flex', alignItems: 'center', gap: 7, width: 'calc(100% - 4px)',
-              margin: '10px 2px 0', padding: '7px 10px',
+              display: 'flex', alignItems: 'center', gap: 7, width: '100%',
+              padding: '7px 10px',
               background: C.rail, borderRadius: 8, border: `1px solid ${C.lineSoft}`,
               cursor: 'pointer', color: C.faint, fontSize: 13, textAlign: 'left',
             }}
@@ -226,7 +286,11 @@ export function SpacePanel({
               {modifierKey()}K
             </span>
           </button>
-        )}
+        </div>
+      )}
+
+      {/* Tree content — always visible regardless of active tab */}
+      <div ref={treeScrollRef} className="flex min-h-0 flex-col [&>*]:shrink-0" style={{ flex: 1, overflowY: 'scroll', scrollbarGutter: 'stable', padding: '4px 8px' }}>
 
         {/* Section 1: Sources */}
         {!readOnly && (
@@ -265,6 +329,10 @@ export function SpacePanel({
           defaultExpanded
           items={visiblePageTree(pages)}
           emptyText={t('No pages yet')}
+          dropActive={dropFolder === ''}
+          onDragOver={treeDrag && ((event) => { treeDrag.over(event, ''); })}
+          onDragLeave={treeDrag && ((event) => treeDrag.leave(event, ''))}
+          onDrop={treeDrag && ((event) => treeDrag.drop(event, ''))}
           renderItem={(p) => (
             <PageTreeItem
               key={`${p.kind}:${p.path}`}
@@ -276,6 +344,9 @@ export function SpacePanel({
               onAddFolderInFolder={onAddFolderInFolder}
               onRenamePath={onRenamePath}
               onDeletePath={onDeletePath}
+              onDuplicatePath={onDuplicatePath}
+              onCopyPath={onCopyPath}
+              drag={treeDrag}
               readOnly={readOnly}
             />
           )}
@@ -349,6 +420,7 @@ interface SectionHeaderProps {
 }
 
 function SectionHeader({ title, expanded, onToggle, menuItems }: SectionHeaderProps) {
+  const droppedOnHeader = useRef(false);
   return (
     <div
       style={{
@@ -359,7 +431,16 @@ function SectionHeader({ title, expanded, onToggle, menuItems }: SectionHeaderPr
       onMouseEnter={(e) => { e.currentTarget.style.background = C.rail; }}
       onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
     >
-      <span onClick={onToggle} style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1 }}>
+      <span
+        // A release click after a drop must not collapse the tree. A fresh
+        // press can toggle it immediately, without a timing threshold.
+        onDrop={() => { droppedOnHeader.current = true; }}
+        onMouseDown={() => { droppedOnHeader.current = false; }}
+        onClick={(event) => {
+          if (!droppedOnHeader.current || event.detail === 0) onToggle();
+        }}
+        style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1 }}
+      >
         <ChevronRight size={12} style={{ transform: expanded ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
         <Folder size={14} />
         <span>{title}</span>
@@ -378,15 +459,32 @@ interface ContentSectionProps<T> {
   emptyText: string;
   renderItem: (item: T) => React.ReactNode;
   menuItems?: React.ReactNode;
+  dropActive?: boolean;
+  onDragOver?: (event: React.DragEvent<HTMLDivElement>) => void;
+  onDragLeave?: (event: React.DragEvent<HTMLDivElement>) => void;
+  onDrop?: (event: React.DragEvent<HTMLDivElement>) => void;
 }
 
 function ContentSection<T>({
   title, defaultExpanded = false, items, emptyText, renderItem, menuItems,
+  dropActive = false, onDragOver, onDragLeave, onDrop,
 }: ContentSectionProps<T>) {
   const [expanded, setExpanded] = useState(defaultExpanded);
 
+  // The Knowledge header and the space below the last row both target the root.
+  // Individual rows stop propagation to choose their own destination.
   return (
-    <>
+    <div
+      style={{
+        flexGrow: onDrop ? 1 : 0,
+        paddingBottom: onDrop ? 24 : 0,
+        borderRadius: 6,
+        background: dropActive ? `color-mix(in srgb, ${C.ink} 6%, transparent)` : undefined,
+      }}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       <SectionHeader
         title={title}
         expanded={expanded}
@@ -402,7 +500,7 @@ function ContentSection<T>({
           )}
         </div>
       )}
-    </>
+    </div>
   );
 }
 
@@ -439,6 +537,66 @@ function SourceEntry({
   );
 }
 
+function TreeMenuItems({
+  path, title, isFolder,
+  onAddPageInFolder, onAddFolderInFolder, onRenamePath, onDeletePath, onDuplicatePath, onCopyPath,
+}: {
+  path: string;
+  title: string;
+  isFolder: boolean;
+  onAddPageInFolder: (folderPath: string) => void;
+  onAddFolderInFolder: (parentPath: string) => void;
+  onRenamePath: (path: string, isFolder: boolean, title: string) => void;
+  onDeletePath: (path: string, isFolder: boolean, title: string) => void;
+  onDuplicatePath?: (path: string, isFolder: boolean, title: string) => void;
+  onCopyPath?: (path: string) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <>
+      {isFolder && (
+        <>
+          <ContextMenuItem onClick={() => onAddPageInFolder(path)}><FileText size={14} className="mr-2" /> {t('New Page')}</ContextMenuItem>
+          <ContextMenuItem onClick={() => onAddFolderInFolder(path)}><FolderPlus size={14} className="mr-2" /> {t('New Folder')}</ContextMenuItem>
+        </>
+      )}
+      {onDuplicatePath && (
+        <ContextMenuItem onClick={() => onDuplicatePath(path, isFolder, title)}><Files size={14} className="mr-2" /> {t('Create copy')}</ContextMenuItem>
+      )}
+      {onCopyPath && (
+        <ContextMenuItem onClick={() => onCopyPath(path)}><Copy size={14} className="mr-2" /> {t('Copy path')}</ContextMenuItem>
+      )}
+      <ContextMenuItem onClick={() => onRenamePath(path, isFolder, title)}><Pencil size={14} className="mr-2" /> {t('Rename')}</ContextMenuItem>
+      <ContextMenuItem onClick={() => onDeletePath(path, isFolder, title)} className="text-red focus:text-red">
+        <Trash2 size={14} className="mr-2" /> {isFolder ? t('Delete folder') : t('Delete')}
+      </ContextMenuItem>
+    </>
+  );
+}
+
+function openRowMenu(target: HTMLElement) {
+  const rect = target.getBoundingClientRect();
+  target.dispatchEvent(new MouseEvent('contextmenu', {
+    bubbles: true,
+    cancelable: true,
+    view: window,
+    clientX: rect.left + 12,
+    clientY: rect.top + rect.height / 2,
+  }));
+}
+
+/** Drag-to-move state and handlers shared by every Knowledge drop zone. */
+interface TreeDrag {
+  draggingPath: string | null;
+  /** Folder currently highlighted as the drop target (`''` is the Space root). */
+  dropFolder: string | null;
+  start: (event: React.DragEvent, path: string) => void;
+  end: () => void;
+  over: (event: React.DragEvent, targetFolder: string) => void;
+  leave: (event: React.DragEvent, targetFolder: string) => void;
+  drop: (event: React.DragEvent, targetFolder: string) => void;
+}
+
 /* ── Page tree item ── */
 function PageTreeItem({
   page,
@@ -449,6 +607,9 @@ function PageTreeItem({
   onAddFolderInFolder,
   onRenamePath,
   onDeletePath,
+  onDuplicatePath,
+  onCopyPath,
+  drag,
   readOnly,
 }: {
   page: PageMeta;
@@ -459,13 +620,24 @@ function PageTreeItem({
   onAddFolderInFolder: (parentPath: string) => void;
   onRenamePath: (path: string, isFolder: boolean, title: string) => void;
   onDeletePath: (path: string, isFolder: boolean, title: string) => void;
+  onDuplicatePath?: (path: string, isFolder: boolean, title: string) => void;
+  onCopyPath?: (path: string) => void;
+  /** Absent when the tree is read-only or moving is unsupported. */
+  drag?: TreeDrag;
   readOnly: boolean;
 }) {
-  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const pl = depth * 14;
   const isActive = activePage === conceptIdFromPath(page.path);
   const title = page.title || page.slug;
+  const path = page.path;
+  const isFolder = page.kind === 'folder';
+  const hoveringClosedFolder = isFolder && !open && drag?.dropFolder === path;
+  useEffect(() => {
+    if (!hoveringClosedFolder) return;
+    const timer = window.setTimeout(() => setOpen(true), FOLDER_HOVER_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [hoveringClosedFolder]);
 
   // Hook must be at top level — not inside a conditional
   const sortedChildren = useMemo(() => {
@@ -473,109 +645,103 @@ function PageTreeItem({
     return sortPages(page.children);
   }, [page.kind, page.children]);
 
-  if (page.kind === 'folder') {
-    const folderPath = page.path;
+  const menuProps = {
+    path, title, isFolder,
+    onAddPageInFolder, onAddFolderInFolder, onRenamePath, onDeletePath, onDuplicatePath, onCopyPath,
+  };
 
-    return (
-      <>
-        <div
-          className="group hover:bg-bg-hover"
-          style={{
-            display: 'flex', alignItems: 'center', gap: 8,
-            padding: '6px 10px', paddingLeft: 10 + pl, borderRadius: 6,
-            cursor: 'pointer', fontSize: 14, color: C.nav, position: 'relative',
-          }}
-        >
-          <span onClick={() => setOpen(!open)} style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, userSelect: 'none', minWidth: 0 }}>
-            <ChevronRight size={12} style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s', flexShrink: 0 }} />
-            <Folder size={14} style={{ flexShrink: 0 }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-          </span>
-          {!readOnly && <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                data-row-menu
-                aria-label={`Folder options for ${title}`}
-                onClick={(e) => e.stopPropagation()}
-                className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
-                style={{
-                  background: 'none', border: 'none', cursor: 'pointer', padding: 2, color: C.faint, display: 'flex',
-                }}
-              >
-                <MoreHorizontal size={13} />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
-              <DropdownMenuItem onClick={() => onAddPageInFolder(folderPath)}><FileText size={14} className="mr-2" /> {t('New Page')}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onAddFolderInFolder(folderPath)}><FolderPlus size={14} className="mr-2" /> {t('New Folder')}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onRenamePath(folderPath, true, title)}><Pencil size={14} className="mr-2" /> {t('Rename')}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onDeletePath(folderPath, true, title)} className="text-red focus:text-red">
-                <Trash2 size={14} className="mr-2" /> {t('Delete folder')}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>}
-        </div>
-        {open && sortedChildren.map((child) => (
-          <PageTreeItem
-            key={`${child.kind}:${child.path}`}
-            page={child}
-            activePage={activePage}
-            depth={depth + 1}
-            onSelectPage={onSelectPage}
-            onAddPageInFolder={onAddPageInFolder}
-            onAddFolderInFolder={onAddFolderInFolder}
-            onRenamePath={onRenamePath}
-            onDeletePath={onDeletePath}
-            readOnly={readOnly}
-          />
-        ))}
-      </>
-    );
-  }
+  const activate = () => {
+    if (isFolder) setOpen(!open);
+    else onSelectPage(conceptIdFromPath(path), path);
+  };
 
-  const pagePath = page.path;
-  const conceptId = conceptIdFromPath(pagePath);
-  return (
+  const dropTarget = dropFolderForRow(path, isFolder);
+
+  const row = (
     <div
-      className={cn('group', !isActive && 'hover:bg-bg-hover')}
+      role="treeitem"
+      tabIndex={0}
+      aria-label={title}
+      aria-expanded={isFolder ? open : undefined}
+      aria-selected={!isFolder && isActive}
+      className={cn((isFolder || !isActive) && 'hover:bg-bg-hover data-[state=open]:bg-bg-hover')}
+      draggable={!!drag}
+      onDragStart={drag && ((event) => drag.start(event, path))}
+      onDragEnd={drag?.end}
+      onDragOver={drag && ((event) => drag.over(event, dropTarget))}
+      onDragLeave={drag && ((event) => drag.leave(event, dropTarget))}
+      onDrop={drag && ((event) => drag.drop(event, dropTarget))}
+      onKeyDown={(event) => {
+        if (!readOnly && (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey))) {
+          event.preventDefault();
+          openRowMenu(event.currentTarget);
+          return;
+        }
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          activate();
+        }
+      }}
       style={{
         display: 'flex', alignItems: 'center', gap: 8,
         padding: '6px 10px', paddingLeft: 10 + pl, borderRadius: 6,
-        cursor: 'pointer', fontSize: 14,
-        background: isActive ? `color-mix(in srgb, ${C.ink} 5%, transparent)` : undefined,
-        color: isActive ? C.ink : C.nav,
-        fontWeight: isActive ? 550 : 400,
-        boxShadow: isActive ? shadows.tick : 'none',
+        cursor: 'pointer', fontSize: 14, position: 'relative',
+        background: isFolder && drag?.dropFolder === path
+          ? `color-mix(in srgb, ${C.ink} 8%, transparent)`
+          : !isFolder && isActive
+            ? `color-mix(in srgb, ${C.ink} 5%, transparent)`
+            : undefined,
+        color: !isFolder && isActive ? C.ink : C.nav,
+        fontWeight: !isFolder && isActive ? 550 : 400,
+        boxShadow: !isFolder && isActive ? shadows.tick : 'none',
+        opacity: drag?.draggingPath === path ? 0.55 : 1,
       }}
     >
-      <span onClick={() => onSelectPage(conceptId, pagePath)} style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
-        <FileText size={14} style={{ flexShrink: 0 }} />
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-      </span>
-      {!readOnly && <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            data-row-menu
-            aria-label={`Page options for ${title}`}
-            onClick={(e) => e.stopPropagation()}
-            className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
-            style={{
-              background: 'none', border: 'none', cursor: 'pointer', padding: 2, color: C.faint, display: 'flex',
-            }}
-          >
-            <MoreHorizontal size={13} />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-40">
-          <DropdownMenuItem onClick={() => onRenamePath(pagePath, false, title)}><Pencil size={14} className="mr-2" /> {t('Rename')}</DropdownMenuItem>
-          <DropdownMenuItem onClick={() => onDeletePath(pagePath, false, title)} className="text-red focus:text-red">
-            <Trash2 size={14} className="mr-2" /> {t('Delete')}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>}
+      {isFolder ? (
+        <span onClick={() => setOpen(!open)} style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, userSelect: 'none', minWidth: 0 }}>
+          <ChevronRight size={12} style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s', flexShrink: 0 }} />
+          <Folder size={14} style={{ flexShrink: 0 }} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+        </span>
+      ) : (
+        <span onClick={() => onSelectPage(conceptIdFromPath(path), path)} style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
+          <FileText size={14} style={{ flexShrink: 0 }} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+        </span>
+      )}
     </div>
+  );
+
+  return (
+    <>
+      {!readOnly ? (
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            {row}
+          </ContextMenuTrigger>
+          <ContextMenuContent className="w-44">
+            <TreeMenuItems {...menuProps} />
+          </ContextMenuContent>
+        </ContextMenu>
+      ) : row}
+      {isFolder && open && sortedChildren.map((child) => (
+        <PageTreeItem
+          key={`${child.kind}:${child.path}`}
+          page={child}
+          activePage={activePage}
+          depth={depth + 1}
+          onSelectPage={onSelectPage}
+          onAddPageInFolder={onAddPageInFolder}
+          onAddFolderInFolder={onAddFolderInFolder}
+          onRenamePath={onRenamePath}
+          onDeletePath={onDeletePath}
+          onDuplicatePath={onDuplicatePath}
+          onCopyPath={onCopyPath}
+          drag={drag}
+          readOnly={readOnly}
+        />
+      ))}
+    </>
   );
 }
 
@@ -584,7 +750,7 @@ const panelStyle: React.CSSProperties = {
   background: C.sidebar, borderRight: `1px solid ${C.line}`,
   display: 'flex', flexDirection: 'column',
   position: 'sticky', top: 0, zIndex: 15,
-  overflowY: 'auto',
+  overflow: 'hidden',
 };
 
 function SpaceTile({ name, color, icon }: { name: string; color: string; icon?: string | null }) {
