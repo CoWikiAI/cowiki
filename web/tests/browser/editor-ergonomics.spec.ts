@@ -50,6 +50,31 @@ async function setup(page: Page, body: string) {
   return { getDoc: () => files.get('Doc') ?? '' };
 }
 
+test('clicking the gap above a task leaves the task in place and the Markdown unchanged', async ({ page }) => {
+  const body = '**Knowledge**\n\n- [ ] Check sources\n';
+  const { getDoc } = await setup(page, body);
+  await page.goto(origin + '/personal/Doc');
+  await page.locator('article').getByText('Check sources').click();
+
+  const checkbox = page.locator('.cm-lp-checkbox');
+  const taskTop = () => checkbox.evaluate(el => el.getBoundingClientRect().top);
+  const before = await taskTop();
+  await page.locator('.cm-line').nth(1).click();
+  expect(Math.abs(await taskTop() - before)).toBeLessThan(1);
+  await page.locator('.cm-content').screenshot({ path: test.info().outputPath('task-gap.png') });
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.cm-content')).toHaveCount(0);
+  expect(getDoc()).toBe(body);
+
+  // The gap is still an editable Markdown line when the user actually types.
+  await page.locator('article').getByText('Check sources').click();
+  await page.locator('.cm-line').nth(1).click();
+  await page.keyboard.type('Notes');
+  await page.keyboard.press('Escape');
+  await expect.poll(getDoc).toBe('**Knowledge**\nNotes\n- [ ] Check sources\n');
+});
+
 test('typing - [ ] never flashes a bullet dot and [] shortcut creates a checkbox directly', async ({ page }) => {
   await setup(page, '# Notes\n\nStart\n');
   await page.goto(origin + '/personal/Doc');
