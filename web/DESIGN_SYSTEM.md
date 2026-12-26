@@ -241,6 +241,10 @@ one muted line, then *Continue with GitHub* (ink) and *Continue locally*
 - The open item in the left navigation is a quiet grey row
   (`bg-bg-active/70`, ink text) with only its icon in the accent, the same
   treatment as the open page in the tree. No orange fills.
+- Page and folder rows keep their hover fill (`bg-bg-hover`) while their
+  context menu is open, even when the pointer moves into the menu. The
+  current page stays selected and keeps its own styling. Closing the menu
+  restores normal hover behavior.
 - **One Settings window** (user decision 2026-11-24), as in Notion or
   Linear: a left list in two groups. **The open Space** (General: where it
   lives and its Cloud action, modules, templates; then one page per module

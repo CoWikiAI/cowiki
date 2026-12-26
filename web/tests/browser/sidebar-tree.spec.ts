@@ -47,7 +47,9 @@ async function desktop(page: Page, { extraRootPages = 0 } = {}) {
     const rootPages = [...files.keys()].filter((path) => !path.includes('/')).map((path) => pageMeta(path));
     return [
       folderMeta('Archive', archive),
-      folderMeta('Inbox', inbox),
+      folderMeta('Inbox', [...inbox, folderMeta('Inbox/Clips', [])]),
+      folderMeta('Projects', []),
+      folderMeta('Reading', []),
       ...rootPages,
     ];
   };
@@ -138,6 +140,34 @@ test('WebKit records the copied Knowledge path without clipboard-write', async (
   expect(await page.evaluate(() => (window as Window & { __clipboardWrites: string[] }).__clipboardWrites)).toEqual(['Welcome.md']);
 });
 
+test('a context menu keeps its row highlighted without changing the open page', async ({ page }) => {
+  await desktop(page);
+  await page.goto(origin);
+  // Radix hides the tree from assistive technology while the menu is open.
+  const treeRow = (name: string) => page.getByRole('treeitem', { name, includeHidden: true });
+  const current = treeRow('Welcome');
+  await current.click();
+  await expect(current).toHaveAttribute('aria-selected', 'true');
+  const activeFill = await current.evaluate(el => getComputedStyle(el).backgroundColor);
+  await treeRow('Inbox').click();
+
+  for (const name of ['note', 'Archive', 'Welcome']) {
+    const row = treeRow(name);
+    const restingFill = await row.evaluate(el => getComputedStyle(el).backgroundColor);
+    await row.hover();
+    const hoverFill = await row.evaluate(el => getComputedStyle(el).backgroundColor);
+    if (name !== 'Welcome') expect(hoverFill).not.toBe(restingFill);
+
+    await row.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Rename' }).hover();
+    await expect(row).toHaveCSS('background-color', hoverFill);
+    await expect(current).toHaveAttribute('aria-selected', 'true');
+    await expect(current).toHaveCSS('background-color', activeFill);
+    await page.keyboard.press('Escape');
+    await expect(row).toHaveCSS('background-color', restingFill);
+  }
+});
+
 test('the focused Knowledge row opens the same actions with Shift+F10', async ({ page }) => {
   await desktop(page);
   await page.goto(origin);
@@ -166,7 +196,7 @@ test('holding a drag at the bottom edge scrolls a long Knowledge tree', async ({
   // The tree's scroll container is the nearest scrollable ancestor of a row.
   const scroller = await row.evaluateHandle((el) => {
     let node = el.parentElement;
-    while (node && getComputedStyle(node).overflowY !== 'auto') node = node.parentElement;
+    while (node && !['auto', 'scroll'].includes(getComputedStyle(node).overflowY)) node = node.parentElement;
     return node!;
   });
   const scrollTop = () => scroller.evaluate((el) => el.scrollTop);
@@ -182,6 +212,36 @@ test('holding a drag at the bottom edge scrolls a long Knowledge tree', async ({
   await page.mouse.move(start.x + 30, box.y + box.height + 12, { steps: 10 });
   await expect.poll(scrollTop).toBeGreaterThan(200);
   await page.mouse.up();
+});
+
+test('the Knowledge tree owns long-list scrolling without shifting the sidebar', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await desktop(page, { extraRootPages: 80 });
+  await page.goto(origin);
+
+  const sidebar = page.locator('aside').first();
+  const search = page.getByRole('button', { name: /Search/ });
+  const row = page.getByRole('treeitem', { name: 'Page 001' });
+  const tree = await row.evaluateHandle((el) => {
+    let node = el.parentElement;
+    while (node && !['auto', 'scroll'].includes(getComputedStyle(node).overflowY)) node = node.parentElement;
+    return node!;
+  });
+  const sidebarTop = await sidebar.evaluate(el => el.scrollTop);
+  const searchBoxBefore = (await search.boundingBox())!;
+  const rowWidth = (await row.boundingBox())!.width;
+  const treeHeight = await tree.evaluate(el => el.clientHeight);
+  const treeScrollHeight = await tree.evaluate(el => el.scrollHeight);
+
+  expect(sidebarTop).toBe(0);
+  expect(treeScrollHeight).toBeGreaterThan(treeHeight);
+  await tree.evaluate(el => { el.scrollTop = 120; });
+  await expect.poll(() => tree.evaluate(el => el.scrollTop)).toBe(120);
+  expect(await sidebar.evaluate(el => el.scrollTop)).toBe(0);
+  expect((await row.boundingBox())!.width).toBe(rowWidth);
+  const searchBoxAfter = (await search.boundingBox())!;
+  expect(searchBoxAfter.y).toBe(searchBoxBefore.y);
+  expect(searchBoxAfter.width).toBe(searchBoxBefore.width);
 });
 
 test('dragging the sidebar edge resizes it without selecting text', async ({ page }) => {
@@ -215,4 +275,63 @@ test('dropping on a root page moves the item back to the Space root', async ({ p
   await expect(page.getByText('note', { exact: true })).toBeVisible();
   await page.getByText('note', { exact: true }).dragTo(page.getByText('Welcome', { exact: true }));
   await expect.poll(() => state.moves).toEqual([['Inbox/note.md', 'note.md']]);
+});
+
+for (const target of ['Knowledge header', 'blank space below the tree']) {
+  test(`dropping a nested folder on the ${target} moves it to the root`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 960 });
+    const state = await desktop(page);
+    await page.goto(origin);
+    await page.getByRole('treeitem', { name: 'Inbox' }).click();
+    const folder = page.getByRole('treeitem', { name: 'Clips' });
+    if (target === 'Knowledge header') {
+      await folder.dragTo(page.getByText('Knowledge', { exact: true }));
+    } else {
+      const last = page.getByRole('treeitem', { name: 'Welcome' });
+      const box = (await last.boundingBox())!;
+      await folder.dragTo(last, { force: true, targetPosition: { x: 40, y: box.height + 80 } });
+    }
+    await expect.poll(() => state.moves).toEqual([['Inbox/Clips', 'Clips']]);
+  });
+}
+
+test('dropping a file on Knowledge keeps the tree and open folders expanded', async ({ page }) => {
+  const state = await desktop(page);
+  await page.goto(origin);
+  const inbox = page.getByRole('treeitem', { name: 'Inbox' });
+  const header = page.getByText('Knowledge', { exact: true });
+  await inbox.click();
+  await page.getByRole('treeitem', { name: 'note' }).dragTo(header);
+  await expect.poll(() => state.moves).toEqual([['Inbox/note.md', 'note.md']]);
+  // A click sent on release without another pointer press belongs to the drag.
+  await header.dispatchEvent('click', { detail: 1 });
+  await expect(inbox).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByRole('treeitem', { name: 'Clips' })).toBeVisible();
+  await header.click();
+  await expect(inbox).toBeHidden();
+  await header.click();
+  await expect(inbox).toBeVisible();
+});
+
+test('dragging past folders only opens the folder where the pointer pauses', async ({ page }) => {
+  const state = await desktop(page);
+  await page.goto(origin);
+  const row = (name: string) => page.getByRole('treeitem', { name });
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await row('Inbox').click();
+  await expect(row('note')).toBeVisible();
+  const moveTo = async (name: string) => {
+    const box = (await row(name).boundingBox())!;
+    await page.mouse.move(box.x + 20, box.y + box.height / 2, { steps: 6 });
+  };
+  await moveTo('note');
+  await page.mouse.down();
+  await moveTo('Projects');
+  await moveTo('Reading');
+  expect(await row('Projects').getAttribute('aria-expanded')).toBe('false');
+  expect(await row('Reading').getAttribute('aria-expanded')).toBe('false');
+  await expect(row('Reading')).toHaveAttribute('aria-expanded', 'true');
+  await expect(row('Projects')).toHaveAttribute('aria-expanded', 'false');
+  await page.mouse.up();
+  await expect.poll(() => state.moves).toEqual([['Inbox/note.md', 'Reading/note.md']]);
 });

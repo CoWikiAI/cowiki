@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import {
   ChevronRight, FileText, Folder, Copy, Files,
   MoreHorizontal, Plus, FolderPlus, Settings, House, GitPullRequest, Users, History,
@@ -22,6 +22,8 @@ import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/I18nContext';
 import type { PluginAction, PluginView } from '@/plugins/host';
 import { spaceAvatarGlyph } from '@/lib/space-avatar';
+
+const FOLDER_HOVER_DELAY_MS = 500;
 
 /** 'home' is the Space's start page; 'wiki' means a page or Source is open. */
 export type NavTab = 'home' | 'wiki' | PluginView['tab'] | 'reviews' | 'members' | 'history' | 'links' | `plugin:${string}`;
@@ -170,12 +172,11 @@ export function SpacePanel({
       const from = draggedPath(event);
       if (!from || !canMovePath(from, targetFolder)) {
         setDropFolder(null);
-        return false;
+        return;
       }
       event.preventDefault();
       event.dataTransfer.dropEffect = 'move';
       setDropFolder(targetFolder);
-      return true;
     },
     leave: (event, targetFolder) => {
       if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
@@ -266,15 +267,14 @@ export function SpacePanel({
         })}
       </div>
 
-      {/* Tree content — always visible regardless of active tab */}
-      <div ref={treeScrollRef} style={{ flex: 1, overflowY: 'auto', padding: '4px 8px' }}>
-        {/* Search — opens the palette (⌘K / Ctrl+K) */}
-        {!readOnly && (
+      {/* Search stays fixed while the content tree scrolls below it. */}
+      {!readOnly && (
+        <div style={{ padding: '10px 10px 0', flexShrink: 0 }}>
           <button
             onClick={() => setSearchOpen(true)}
             style={{
-              display: 'flex', alignItems: 'center', gap: 7, width: 'calc(100% - 4px)',
-              margin: '10px 2px 0', padding: '7px 10px',
+              display: 'flex', alignItems: 'center', gap: 7, width: '100%',
+              padding: '7px 10px',
               background: C.rail, borderRadius: 8, border: `1px solid ${C.lineSoft}`,
               cursor: 'pointer', color: C.faint, fontSize: 13, textAlign: 'left',
             }}
@@ -285,7 +285,11 @@ export function SpacePanel({
               {modifierKey()}K
             </span>
           </button>
-        )}
+        </div>
+      )}
+
+      {/* Tree content — always visible regardless of active tab */}
+      <div ref={treeScrollRef} className="flex min-h-0 flex-col [&>*]:shrink-0" style={{ flex: 1, overflowY: 'scroll', scrollbarGutter: 'stable', padding: '4px 8px' }}>
 
         {/* Section 1: Sources */}
         {!readOnly && (
@@ -415,6 +419,7 @@ interface SectionHeaderProps {
 }
 
 function SectionHeader({ title, expanded, onToggle, menuItems }: SectionHeaderProps) {
+  const droppedOnHeader = useRef(false);
   return (
     <div
       style={{
@@ -425,7 +430,16 @@ function SectionHeader({ title, expanded, onToggle, menuItems }: SectionHeaderPr
       onMouseEnter={(e) => { e.currentTarget.style.background = C.rail; }}
       onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
     >
-      <span onClick={onToggle} style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1 }}>
+      <span
+        // A release click after a drop must not collapse the tree. A fresh
+        // press can toggle it immediately, without a timing threshold.
+        onDrop={() => { droppedOnHeader.current = true; }}
+        onMouseDown={() => { droppedOnHeader.current = false; }}
+        onClick={(event) => {
+          if (!droppedOnHeader.current || event.detail === 0) onToggle();
+        }}
+        style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1 }}
+      >
         <ChevronRight size={12} style={{ transform: expanded ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
         <Folder size={14} />
         <span>{title}</span>
@@ -456,8 +470,20 @@ function ContentSection<T>({
 }: ContentSectionProps<T>) {
   const [expanded, setExpanded] = useState(defaultExpanded);
 
+  // The Knowledge header and the space below the last row both target the root.
+  // Individual rows stop propagation to choose their own destination.
   return (
-    <>
+    <div
+      style={{
+        flexGrow: onDrop ? 1 : 0,
+        paddingBottom: onDrop ? 24 : 0,
+        borderRadius: 6,
+        background: dropActive ? `color-mix(in srgb, ${C.ink} 6%, transparent)` : undefined,
+      }}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       <SectionHeader
         title={title}
         expanded={expanded}
@@ -465,16 +491,7 @@ function ContentSection<T>({
         menuItems={menuItems}
       />
       {expanded && (
-        <div
-          style={{
-            paddingLeft: 16,
-            borderRadius: 6,
-            background: dropActive ? `color-mix(in srgb, ${C.ink} 6%, transparent)` : undefined,
-          }}
-          onDragOver={onDragOver}
-          onDragLeave={onDragLeave}
-          onDrop={onDrop}
-        >
+        <div style={{ paddingLeft: 16 }}>
           {items.length === 0 ? (
             <div style={{ padding: '4px 8px', fontSize: 12, color: C.faint, fontStyle: 'italic' }}>{emptyText}</div>
           ) : (
@@ -482,7 +499,7 @@ function ContentSection<T>({
           )}
         </div>
       )}
-    </>
+    </div>
   );
 }
 
@@ -574,8 +591,7 @@ interface TreeDrag {
   dropFolder: string | null;
   start: (event: React.DragEvent, path: string) => void;
   end: () => void;
-  /** Accepts the drag over `targetFolder` when the move is valid; returns whether it did. */
-  over: (event: React.DragEvent, targetFolder: string) => boolean;
+  over: (event: React.DragEvent, targetFolder: string) => void;
   leave: (event: React.DragEvent, targetFolder: string) => void;
   drop: (event: React.DragEvent, targetFolder: string) => void;
 }
@@ -615,6 +631,12 @@ function PageTreeItem({
   const title = page.title || page.slug;
   const path = page.path;
   const isFolder = page.kind === 'folder';
+  const hoveringClosedFolder = isFolder && !open && drag?.dropFolder === path;
+  useEffect(() => {
+    if (!hoveringClosedFolder) return;
+    const timer = window.setTimeout(() => setOpen(true), FOLDER_HOVER_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [hoveringClosedFolder]);
 
   // Hook must be at top level — not inside a conditional
   const sortedChildren = useMemo(() => {
@@ -641,13 +663,11 @@ function PageTreeItem({
       aria-label={title}
       aria-expanded={isFolder ? open : undefined}
       aria-selected={!isFolder && isActive}
-      className={cn(isFolder ? 'hover:bg-bg-hover' : !isActive && 'hover:bg-bg-hover')}
+      className={cn((isFolder || !isActive) && 'hover:bg-bg-hover data-[state=open]:bg-bg-hover')}
       draggable={!!drag}
       onDragStart={drag && ((event) => drag.start(event, path))}
       onDragEnd={drag?.end}
-      onDragOver={drag && ((event) => {
-        if (drag.over(event, dropTarget) && isFolder && !open) setOpen(true);
-      })}
+      onDragOver={drag && ((event) => drag.over(event, dropTarget))}
       onDragLeave={drag && ((event) => drag.leave(event, dropTarget))}
       onDrop={drag && ((event) => drag.drop(event, dropTarget))}
       onKeyDown={(event) => {
@@ -729,7 +749,7 @@ const panelStyle: React.CSSProperties = {
   background: C.sidebar, borderRight: `1px solid ${C.line}`,
   display: 'flex', flexDirection: 'column',
   position: 'sticky', top: 0, zIndex: 15,
-  overflowY: 'auto',
+  overflow: 'hidden',
 };
 
 function SpaceTile({ name, color, icon }: { name: string; color: string; icon?: string | null }) {
