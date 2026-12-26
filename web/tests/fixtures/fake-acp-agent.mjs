@@ -155,6 +155,27 @@ lines.on('line', async (line) => {
           }],
         } });
       }
+      if (scenario === 'qwen-auth') {
+        // Shaped like `qwen --acp` (Qwen Code 0.31.1): Qwen advertises its
+        // provider setup through `_meta.type = "terminal"`, not a top-level
+        // `type`, and requires `/auth` or environment configuration.
+        return send({ id, result: {
+          protocolVersion: 1,
+          agentInfo: { name: 'qwen-code', title: 'Qwen Code', version: '0.31.1' },
+          authMethods: [{
+            id: 'openai',
+            name: 'Use OpenAI API key',
+            description: 'Requires setting the `OPENAI_API_KEY` environment variable',
+            _meta: { type: 'terminal', args: ['--auth-type=openai'] },
+          }],
+          agentCapabilities: {
+            loadSession: true,
+            promptCapabilities: { image: true, audio: true, embeddedContext: true },
+            sessionCapabilities: { delete: {}, close: {}, fork: {}, list: {}, resume: {} },
+            mcpCapabilities: { sse: true, http: true },
+          },
+        } });
+      }
       return send({ id, result: {
         protocolVersion: scenario === 'old-protocol' ? 0 : 1,
         agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
@@ -162,7 +183,7 @@ lines.on('line', async (line) => {
         _meta: { modelState: { currentModelId: 'fake-model' } },
       } });
     case 'session/new':
-      if (scenario === 'auth' || scenario === 'antigravity-signed-out' || scenario === 'terminal-auth-signed-out') {
+      if (scenario === 'auth' || scenario === 'antigravity-signed-out' || scenario === 'terminal-auth-signed-out' || scenario === 'qwen-auth') {
         return send({ id, error: { code: -32000, message: 'Authentication required', data: 'no auth method id provided' } });
       }
       if (process.env.HERMES_EPHEMERAL_SYSTEM_PROMPT) {
