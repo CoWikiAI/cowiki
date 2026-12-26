@@ -119,7 +119,7 @@ export function FlashcardsView({ workspaceSlug, deck: deckPath, studying: studyS
   const persist = (next: ReviewStore) => {
     setStore(next);
     writeCardReviews(workspaceSlug, next).catch((caught: unknown) => {
-      setError(`Could not save review history: ${caught instanceof Error ? caught.message : String(caught)}`);
+      setError(t('Could not save review history: {error}', { error: caught instanceof Error ? caught.message : String(caught) }));
     });
   };
 

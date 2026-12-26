@@ -12,8 +12,12 @@ import {
 } from './client';
 import { CloudNotice, SpaceMonogram } from './CloudHome';
 import { cloudSpaceRoute } from './routes';
+import { LanguageSwitcher } from '../components/LanguageSwitcher';
+import { roleLabel } from '../lib/i18n-labels';
+import { useI18n } from '../lib/I18nContext';
 
 export function CloudInvitationPage() {
+  const { t, intl } = useI18n();
   const { token = '' } = useParams();
   const navigate = useNavigate();
   const [invitation, setInvitation] = useState<CloudInvitationPreview | null>(null);
@@ -40,13 +44,13 @@ export function CloudInvitationPage() {
         if (!active) return;
         setError(
           cause instanceof CloudApiError && cause.status === 404
-            ? 'This invitation is invalid, expired, or has been revoked.'
-            : cause instanceof Error ? cause.message : 'Could not load this invitation.',
+            ? t('This invitation is invalid, expired, or has been revoked.')
+            : cause instanceof Error ? cause.message : t('Could not load this invitation.'),
         );
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [baseUrl, token]);
+  }, [baseUrl, t, token]);
 
   const accept = async () => {
     if (!client || !invitation) return;
@@ -56,7 +60,7 @@ export function CloudInvitationPage() {
       const space = await client.acceptInvitation(token);
       navigate(cloudSpaceRoute(space.id, 'wiki'), { replace: true });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not join this Space.');
+      setError(cause instanceof Error ? cause.message : t('Could not join this Space.'));
       setJoining(false);
     }
   };
@@ -70,7 +74,8 @@ export function CloudInvitationPage() {
           <img className="cowiki-logo" src="/cowiki-logo.svg" alt="CoWiki" width={32} height={32} />
           <span className="font-serif text-xl font-bold">CoWiki</span>
         </div>
-        {loading && <p className="text-sm text-text-tertiary">Loading invitation…</p>}
+        <div className="mb-6"><LanguageSwitcher /></div>
+        {loading && <p className="text-sm text-text-tertiary">{t('Loading invitation…')}</p>}
         {error && <CloudNotice tone="error">{error}</CloudNotice>}
         {!loading && invitation && (
           <>
@@ -78,33 +83,32 @@ export function CloudInvitationPage() {
               <SpaceMonogram name={invitation.spaceName} />
               <div>
                 <div className="text-small font-medium text-accent">
-                  Space invitation
+                  {t('Space invitation')}
                 </div>
                 <h1 className="mt-1 font-serif text-3xl font-bold">{invitation.spaceName}</h1>
               </div>
             </div>
             <p className="text-sm leading-6 text-text-secondary">
-              Join this shared Space to read its accepted knowledge in the browser and submit
-              local work for review.
+              {t('Join this shared Space to read its accepted knowledge in the browser and submit local work for review.')}
             </p>
             <div className="my-6 grid gap-3 rounded-xl bg-secondary p-4 text-sm">
               <div className="flex items-center gap-2">
                 <ShieldCheck size={16} className="text-accent" />
-                Role: <strong className="capitalize">{invitation.role}</strong>
+                {t('Role:')} <strong className="capitalize">{roleLabel(invitation.role, t)}</strong>
               </div>
               <div className="flex items-center gap-2 text-text-secondary">
                 <CalendarClock size={16} />
-                Expires {new Date(invitation.expiresAt).toLocaleString()}
+                {t('Expires {when}', { when: new Date(invitation.expiresAt).toLocaleString(intl) })}
               </div>
             </div>
             {client ? (
               <Button className="w-full" disabled={joining} onClick={() => void accept()}>
-                {joining ? 'Joining…' : 'Join Space'} <ArrowRight />
+                {joining ? t('Joining…') : t('Join Space')} <ArrowRight />
               </Button>
             ) : (
               <Button asChild className="w-full">
                 <Link to={`/login?returnTo=${encodeURIComponent(returnTo)}`}>
-                  Sign in with GitHub <ArrowRight />
+                  {t('Sign in with GitHub')} <ArrowRight />
                 </Link>
               </Button>
             )}

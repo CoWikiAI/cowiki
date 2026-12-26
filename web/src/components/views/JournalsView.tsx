@@ -190,7 +190,7 @@ interface EditSession {
 export function JournalDay({
   entry, today, read, write, registerFlush, createToday, onOpenPage, onWikilink, loadAsset, getPageSlugs, getMentionSource, onSettled, onFinishEdit,
 }: JournalDayProps) {
-  const { t, locale, intl } = useI18n();
+  const { t, tl, locale, intl } = useI18n();
   // undefined while loading; null when today's file does not exist yet.
   const [body, setBody] = useState<string | null | undefined>(entry.missing ? null : undefined);
   const [session, setSession] = useState<EditSession | null>(null);
@@ -236,7 +236,7 @@ export function JournalDay({
         setError('');
         return true;
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : 'Could not save');
+        setError(cause instanceof Error ? cause.message : t('Could not save'));
         return false;
       }
     };
@@ -245,7 +245,7 @@ export function JournalDay({
     });
     inFlight.current = work;
     return work;
-  }, [entry.path, write]);
+  }, [entry.path, t, write]);
 
   // Leaving the journal never drops typing.
   useEffect(() => () => { void flush(); }, [flush]);
@@ -296,7 +296,7 @@ export function JournalDay({
       setBody(updated);
       onFinishEdit?.();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not update the task');
+      setError(cause instanceof Error ? tl(cause.message) : t('Could not update the task'));
     }
   };
 

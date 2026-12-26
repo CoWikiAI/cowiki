@@ -57,6 +57,7 @@ import { useCloudUnreadCount } from '../cloud/useCloudUnreadCount';
 import { CommentsProvider, CommentsPanel, CommentsHeaderToggle, commentMarkdownComponents } from '../components/PageCommentsLayer';
 import { C } from '@/lib/design';
 import { useI18n } from '@/lib/I18nContext';
+import { fillSlot } from '@/lib/i18n-labels';
 import { apiOrigin, isDesktopClient } from '@/runtime';
 import { normalizeCloudSession } from '@/cloud/session';
 import { CloudSpaceDialog } from '@/components/cloud/CloudSpaceDialog';
@@ -204,7 +205,7 @@ function mergePageTrees(main: PageMeta[], draft: PageMeta[]): PageMeta[] {
 }
 
 export function MainLayout() {
-  const { t, locale } = useI18n();
+  const { t, tl, locale } = useI18n();
   const [auth, setAuth] = useState(() => getCurrentAuth());
   const desktop = isDesktopClient();
   const navigate = useNavigate();
@@ -809,7 +810,7 @@ export function MainLayout() {
       if (!stillCurrent()) return;
       setContent(null);
       setViewHistory((history) => forgetPath(history, ws.slug, repoPath));
-      setMessage({ text: `Page "${conceptId}" not found`, type: 'error' });
+      setMessage({ text: t('Page "{name}" not found', { name: conceptId }), type: 'error' });
     };
 
     if (ws.visibility === 'private') {
@@ -1019,11 +1020,11 @@ export function MainLayout() {
       }
     } catch (error) {
       setMessage({
-        text: error instanceof Error ? error.message : 'Could not choose this folder',
+        text: error instanceof Error ? error.message : t('Could not choose this folder'),
         type: 'error',
       });
     }
-  }, [createSpaceMode, newName]);
+  }, [createSpaceMode, newName, t]);
 
   useEffect(() => {
     if (!desktop || !workspacesLoaded || workspaces.length > 0) return;
@@ -1066,7 +1067,7 @@ export function MainLayout() {
       await loadWorkspaces();
     } catch (error) {
       setMessage({
-        text: error instanceof Error ? error.message : 'Could not create this Space',
+        text: error instanceof Error ? error.message : t('Could not create this Space'),
         type: 'error',
       });
     } finally {
@@ -1172,7 +1173,7 @@ export function MainLayout() {
     const { page } = parseWikilink(raw);
     if (!page) return;
     if (!isLocalSpace(ws)) {
-      setMessage({ text: `Page "${page}" not found`, type: 'error' });
+      setMessage({ text: t('Page "{name}" not found', { name: page }), type: 'error' });
       return;
     }
     const title = page.split('/').at(-1) ?? page;
@@ -1181,7 +1182,7 @@ export function MainLayout() {
       await writePage(page, body, userBranch, ws.slug, 'wiki', undefined, true);
     } catch (error) {
       if (!String(error instanceof Error ? error.message : error).includes('already exists')) {
-        setMessage({ text: error instanceof Error ? error.message : 'Could not create the page', type: 'error' });
+        setMessage({ text: error instanceof Error ? error.message : t('Could not create the page'), type: 'error' });
         return;
       }
     }
@@ -1221,7 +1222,7 @@ export function MainLayout() {
       persistedPageBody.current = page.body;
       setActiveView((previous) => previous?.kind === 'page' ? { ...previous, content: page } : previous);
     } catch (error) {
-      setMessage({ text: error instanceof Error ? error.message : 'Could not update the task', type: 'error' });
+      setMessage({ text: error instanceof Error ? tl(error.message) : t('Could not update the task'), type: 'error' });
     }
   };
 
@@ -1271,7 +1272,7 @@ export function MainLayout() {
 
   const saveModules = async (features: SpaceFeatures, nextPreferences: PersonalPreferences) => {
     const ws = activeWorkspace;
-    if (!ws || !isLocalSpace(ws) || !spaceFeatures[ws.id]) throw new Error('Space settings are not ready');
+    if (!ws || !isLocalSpace(ws) || !spaceFeatures[ws.id]) throw new Error(t('Space settings are not ready'));
     const saved = await saveSpaceFeatures({ read: () => readFeatureConfig(ws), write: (config) => writeSpaceConfig(ws.slug, config) }, features, spaceFeatures[ws.id]);
     if (pluginSnapshot.current.space?.id === ws.id) pluginSnapshot.current = { ...pluginSnapshot.current, features: saved };
     setSpaceFeatures((previous) => ({ ...previous, [ws.id]: saved }));
@@ -1292,7 +1293,7 @@ export function MainLayout() {
     await loadSpacePages(created);
     await loadSpaceFeatures(created);
     await selectPage(created, 'CoWiki Import Report', 'CoWiki Import Report.md');
-    setMessage({ text: `Imported ${created.name}. Your Obsidian vault was not changed.`, type: 'success' });
+    setMessage({ text: t('Imported {name}. Your Obsidian vault was not changed.', { name: created.name }), type: 'success' });
   };
 
   const readerCallbacks: ReaderCallbacks = {
@@ -1339,7 +1340,7 @@ export function MainLayout() {
       setActiveView({ kind: 'page', slug: conceptId, path: newPath, content: saved });
       navigate(pageRoute(ws.slug, conceptId), { replace: true });
     } catch (error) {
-      setMessage({ text: error instanceof Error ? `Failed to create page: ${error.message}` : 'Failed to create page', type: 'error' });
+      setMessage({ text: error instanceof Error ? t('Failed to create page: {error}', { error: error.message }) : t('Failed to create page'), type: 'error' });
     }
   };
 
@@ -1355,7 +1356,7 @@ export function MainLayout() {
       setNewFolderParent(null);
       await loadSpacePages(ws);
     } catch {
-      setMessage({ text: 'Failed to create folder', type: 'error' });
+      setMessage({ text: t('Failed to create folder'), type: 'error' });
     }
   };
 
@@ -1611,14 +1612,16 @@ export function MainLayout() {
         }
         setMessage({
           text: updatedLinks
-            ? `Renamed in your draft and updated links in ${updatedLinks} ${updatedLinks === 1 ? 'page' : 'pages'}.`
-            : 'Renamed in your draft.',
+            ? t(updatedLinks === 1
+              ? 'Renamed in your draft and updated links in {count} page.'
+              : 'Renamed in your draft and updated links in {count} pages.', { count: updatedLinks })
+            : t('Renamed in your draft.'),
           type: 'success',
         });
       } else {
         await deletePath(ws.slug, userBranch, pathOp.path);
         setViewHistory((history) => forgetPath(history, ws.slug, pathOp.path));
-        setMessage({ text: `Deleted ${pathOp.isFolder ? 'folder' : 'page'} from your draft.`, type: 'success' });
+        setMessage({ text: t(pathOp.isFolder ? 'Deleted folder from your draft.' : 'Deleted page from your draft.'), type: 'success' });
       }
       setPathOp(null);
       // If the open page lived under the changed path, drop the stale view.
@@ -1980,7 +1983,7 @@ export function MainLayout() {
               />
               <div
                 role="separator"
-                aria-label="Resize sidebar"
+                aria-label={t('Resize sidebar')}
                 aria-orientation="vertical"
                 aria-valuemin={220}
                 aria-valuemax={480}
@@ -2177,8 +2180,8 @@ export function MainLayout() {
                   kind: 'new-change',
                   agent: clientSettings.defaultAgent,
                   title: sources.length === 1
-                    ? `Organize Source: ${sources[0].title || sources[0].filename}`
-                    : `Organize ${sources.length} Sources`,
+                    ? t('Organize Source: {title}', { title: sources[0].title || sources[0].filename })
+                    : t('Organize {count} Sources', { count: sources.length }),
                   initialTask: sourceOrganizationTask(sources),
                 });
               }}
@@ -2681,9 +2684,11 @@ export function MainLayout() {
                   name: showDeleteConfirm.name,
                 })
               ) : (
-                <>
-                  Are you sure you want to delete <strong>{showDeleteConfirm?.name}</strong>? This action cannot be undone.
-                </>
+                fillSlot(
+                  t('Are you sure you want to delete {name}? This action cannot be undone.'),
+                  'name',
+                  <strong>{showDeleteConfirm?.name}</strong>,
+                )
               )}
             </p>
             <div className="flex justify-end gap-2">
@@ -2708,7 +2713,9 @@ export function MainLayout() {
               autoFocus
             />
             <p className="text-xs text-text-secondary">
-              Renames the {pathOp?.isFolder ? 'folder path' : 'page slug'} in your draft and updates links to it in other pages.
+              {pathOp?.isFolder
+                ? t('Renames the folder path in your draft and updates links to it in other pages.')
+                : t('Renames the page slug in your draft and updates links to it in other pages.')}
             </p>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setPathOp(null)}>{t('Cancel')}</Button>
@@ -2724,11 +2731,15 @@ export function MainLayout() {
           <DialogHeader><DialogTitle>{pathOp?.isFolder ? t('Delete Folder') : t('Delete Page')}</DialogTitle></DialogHeader>
           <div className="space-y-4 mt-2">
             <p className="text-sm text-text-secondary">
-              Delete <strong>{pathOp?.title}</strong>
-              {pathOp?.isFolder ? ' and everything inside it' : ''}?
+              {fillSlot(
+                pathOp?.isFolder ? t('Delete {title} and everything inside it?') : t('Delete {title}?'),
+                'title',
+                <strong>{pathOp?.title}</strong>,
+              )}
+              {' '}
               {desktop
-                ? ' The deletion remains a local Git change until you keep it from Reviews.'
-                : ' The change lands on the shared wiki when your submission is merged.'}
+                ? t('The deletion remains a local Git change until you keep it from Reviews.')
+                : t('The change lands on the shared wiki when your submission is merged.')}
             </p>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setPathOp(null)}>{t('Cancel')}</Button>
@@ -2922,6 +2933,7 @@ function LocalSpaceEmptyState({
   error: string | null;
   onOpenFolder: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <main style={{
       minHeight: '100vh', display: 'grid', placeItems: 'center',
@@ -2940,11 +2952,11 @@ function LocalSpaceEmptyState({
           margin: '0 0 18px', fontFamily: 'var(--font-serif)', fontSize: 40,
           lineHeight: 1.1, letterSpacing: '-0.025em', fontWeight: 700,
         }}>
-          Add your first Space
+          {t('Add your first Space')}
         </h1>
         <p style={{ margin: '0 auto 34px', maxWidth: 490, color: C.ink2, fontSize: 16, lineHeight: 1.65 }}>
-          Create a new local knowledge space or import an existing folder.<br />
-          Cloud can be enabled later without changing its local-first foundation.
+          {t('Create a new local knowledge space or import an existing folder.')}<br />
+          {t('Cloud can be enabled later without changing its local-first foundation.')}
         </p>
         <button
           type="button"
@@ -2958,7 +2970,7 @@ function LocalSpaceEmptyState({
             boxShadow: `0 8px 22px color-mix(in srgb, ${C.accent} 20%, transparent)`,
           }}
         >
-          {creating ? 'Creating…' : 'Add a Space'}
+          {creating ? t('Creating…') : t('Add a Space')}
           {!creating && (
             <kbd style={{
               padding: '2px 8px', borderRadius: 6,

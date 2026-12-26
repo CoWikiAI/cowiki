@@ -54,7 +54,7 @@ export function LocalReviewDetail({
         const next = changes.find((candidate) => candidate.id === target.changeId);
         if (!next) {
           onAgentChangeClosedRef.current?.(target.changeId);
-          throw new Error('Agent Change no longer exists');
+          throw new Error(t('Agent Change no longer exists'));
         }
         if (next.status === 'merged' || next.status === 'discarded') {
           onAgentChangeClosedRef.current?.(next.id);
@@ -67,7 +67,7 @@ export function LocalReviewDetail({
     } finally {
       setLoading(false);
     }
-  }, [target, workspaceSlug]);
+  }, [t, target, workspaceSlug]);
 
   useEffect(() => {
     const task = window.setTimeout(() => { setNotice(null); void reload(); }, 0);
@@ -92,7 +92,7 @@ export function LocalReviewDetail({
       } else if (action === 'merge') {
         const status = (result as AgentChange).status === 'needsResolution' ? 'needsResolution' : 'merged';
         const merge = agentMergeResult(status);
-        setError(merge.message);
+        setError(merge.message && tl(merge.message));
         if (merge.draftChanged) onDraftChanged?.();
         if (status === 'merged') onAgentChangeClosed?.((result as AgentChange).id);
       } else if (action === 'discard') {

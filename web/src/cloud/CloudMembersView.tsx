@@ -9,6 +9,8 @@ import {
   SelectValue,
 } from '../components/ui/select';
 import { C } from '../lib/design';
+import { roleLabel } from '../lib/i18n-labels';
+import { useI18n } from '../lib/I18nContext';
 import type { CloudClient, CloudMember, CloudSpace } from './client';
 import { CloudNotice } from './CloudHome';
 import {
@@ -29,6 +31,7 @@ export function CloudMembersView({
   space: CloudSpace;
   currentUserId: string;
 }) {
+  const { t } = useI18n();
   const [members, setMembers] = useState<CloudMember[] | null>(null);
   const [pending, setPending] = useState('');
   const [visibility, setVisibility] = useState<CloudVisibility>(space.visibility);
@@ -46,7 +49,7 @@ export function CloudMembersView({
     } catch (cause) {
       setNotice({
         tone: 'error',
-        message: cause instanceof Error ? cause.message : 'Could not load members.',
+        message: cause instanceof Error ? cause.message : t('Could not load members.'),
       });
     }
   };
@@ -59,23 +62,23 @@ export function CloudMembersView({
         if (active) {
           setNotice({
             tone: 'error',
-            message: cause instanceof Error ? cause.message : 'Could not load members.',
+            message: cause instanceof Error ? cause.message : t('Could not load members.'),
           });
         }
       });
     return () => { active = false; };
-  }, [client, space.id]);
+  }, [client, space.id, t]);
 
   const changeRole = async (member: CloudMember, role: Exclude<CloudRole, 'owner'>) => {
     setPending(member.userId);
     setNotice(null);
     try {
       await client.setMember(space.id, member.handle, role);
-      setNotice({ tone: 'success', message: `${member.displayName} is now ${capitalize(role)}.` });
+      setNotice({ tone: 'success', message: t('{name} is now {role}.', { name: member.displayName, role: roleLabel(role, t) }) });
     } catch (cause) {
       setNotice({
         tone: 'error',
-        message: cause instanceof Error ? cause.message : 'Could not update this role.',
+        message: cause instanceof Error ? cause.message : t('Could not update this role.'),
       });
     } finally {
       await loadMembers();
@@ -92,13 +95,13 @@ export function CloudMembersView({
       setNotice({
         tone: 'success',
         message: next === 'public'
-          ? 'This Space is now readable by anyone with its link.'
-          : 'This Space is now visible only to members.',
+          ? t('This Space is now readable by anyone with its link.')
+          : t('This Space is now visible only to members.'),
       });
     } catch (cause) {
       setNotice({
         tone: 'error',
-        message: cause instanceof Error ? cause.message : 'Could not update visibility.',
+        message: cause instanceof Error ? cause.message : t('Could not update visibility.'),
       });
     } finally {
       setPending('');
@@ -111,11 +114,11 @@ export function CloudMembersView({
     try {
       const invitation = await client.createInvitation(space.id, inviteRole, 168);
       setInviteUrl(invitation.inviteUrl || '');
-      setNotice({ tone: 'success', message: 'Invite link created. It expires in 7 days.' });
+      setNotice({ tone: 'success', message: t('Invite link created. It expires in 7 days.') });
     } catch (cause) {
       setNotice({
         tone: 'error',
-        message: cause instanceof Error ? cause.message : 'Could not create an invitation.',
+        message: cause instanceof Error ? cause.message : t('Could not create an invitation.'),
       });
     } finally {
       setCreatingInvite(false);
@@ -126,7 +129,7 @@ export function CloudMembersView({
     <div className="h-full overflow-y-auto">
       <div style={{ padding: '36px 56px 56px' }}>
         <div className="mb-6 flex min-h-8 items-center">
-          <h1 className="view-title">Members{members && <span className="ml-2 font-normal text-text-faint">{members.length}</span>}</h1>
+          <h1 className="view-title">{t('Members')}{members && <span className="ml-2 font-normal text-text-faint">{members.length}</span>}</h1>
         </div>
 
         {notice && <CloudNotice tone={notice.tone}>{notice.message}</CloudNotice>}
@@ -135,7 +138,7 @@ export function CloudMembersView({
           <div>
             <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-text">
               {visibility === 'public' ? <Globe2 size={16} /> : <LockKeyhole size={16} />}
-              Visibility
+              {t('Visibility')}
             </div>
             {canManageRoles ? (
               <Select
@@ -143,16 +146,16 @@ export function CloudMembersView({
                 disabled={pending === 'visibility'}
                 onValueChange={(value) => void changeVisibility(value as CloudVisibility)}
               >
-                <SelectTrigger aria-label="Space visibility" className="w-full">
+                <SelectTrigger aria-label={t('Space visibility')} className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="private">Private — members only</SelectItem>
-                  <SelectItem value="public">Public — anyone can read</SelectItem>
+                  <SelectItem value="private">{t('Private — members only')}</SelectItem>
+                  <SelectItem value="public">{t('Public — anyone can read')}</SelectItem>
                 </SelectContent>
               </Select>
             ) : (
-              <p className="text-sm capitalize text-text-tertiary">{visibility}</p>
+              <p className="text-sm text-text-tertiary">{visibility === 'public' ? t('Public — anyone can read') : t('Private — members only')}</p>
             )}
             {visibility === 'public' && (
               <a
@@ -167,7 +170,7 @@ export function CloudMembersView({
           </div>
 
           <div>
-            <div className="mb-2 text-sm font-semibold text-text">Invite link</div>
+            <div className="mb-2 text-sm font-semibold text-text">{t('Invite link')}</div>
             {canManageRoles ? (
               <div className="space-y-2">
                 <div className="flex gap-2">
@@ -175,12 +178,12 @@ export function CloudMembersView({
                     value={inviteRole}
                     onValueChange={(value) => setInviteRole(value as 'editor' | 'viewer')}
                   >
-                    <SelectTrigger aria-label="Invitation role" className="min-w-28 flex-1">
+                    <SelectTrigger aria-label={t('Invitation role')} className="min-w-28 flex-1">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="editor">Editor — submit PRs</SelectItem>
-                      <SelectItem value="viewer">Viewer — read only</SelectItem>
+                      <SelectItem value="editor">{t('Editor — submit PRs')}</SelectItem>
+                      <SelectItem value="viewer">{t('Viewer — read only')}</SelectItem>
                     </SelectContent>
                   </Select>
                   <button
@@ -189,14 +192,14 @@ export function CloudMembersView({
                     type="button"
                     onClick={() => void createInvite()}
                   >
-                    {creatingInvite ? 'Creating…' : 'Create'}
+                    {creatingInvite ? t('Creating…') : t('Create')}
                   </button>
                 </div>
                 {inviteUrl && (
                   <div className="flex items-center gap-2 rounded-md bg-secondary px-3 py-2">
                     <span className="min-w-0 flex-1 truncate text-xs text-text-secondary">{inviteUrl}</span>
                     <button
-                      aria-label="Copy invite link"
+                      aria-label={t('Copy invite link')}
                       className="text-text-tertiary hover:text-text"
                       type="button"
                       onClick={() => void navigator.clipboard.writeText(inviteUrl)}
@@ -207,16 +210,16 @@ export function CloudMembersView({
                 )}
               </div>
             ) : (
-              <p className="text-sm text-text-tertiary">Ask an Owner or Manager for an invitation.</p>
+              <p className="text-sm text-text-tertiary">{t('Ask an Owner or Manager for an invitation.')}</p>
             )}
           </div>
         </section>
 
         {members == null ? (
-          <p className="py-4 text-sm text-text-tertiary">Loading members…</p>
+          <p className="py-4 text-sm text-text-tertiary">{t('Loading members…')}</p>
         ) : members.length === 0 ? (
           <div className="flex flex-col items-center gap-3 py-16 text-sm text-text-tertiary">
-            <Users size={30} /> No members found.
+            <Users size={30} /> {t('No members found.')}
           </div>
         ) : (
           <div className="overflow-hidden rounded-xl border bg-panel">
@@ -224,8 +227,8 @@ export function CloudMembersView({
               className="grid gap-3 border-b px-4 py-2 text-meta text-text-tertiary"
               style={{ gridTemplateColumns: 'minmax(0, 1fr) 150px' }}
             >
-              <span>Member</span>
-              <span>Role</span>
+              <span>{t('Member')}</span>
+              <span>{t('Role')}</span>
             </div>
 
             {members.map((member, index) => {
@@ -245,7 +248,7 @@ export function CloudMembersView({
                       <div className="truncate text-sm font-semibold text-text">
                         {member.displayName}
                         {member.userId === currentUserId && (
-                          <span className="ml-2 text-xs font-normal text-text-tertiary">You</span>
+                          <span className="ml-2 text-xs font-normal text-text-tertiary">{t('You')}</span>
                         )}
                       </div>
                       <div className="truncate text-xs text-text-tertiary">@{member.handle}</div>
@@ -266,12 +269,12 @@ export function CloudMembersView({
                       </SelectTrigger>
                       <SelectContent>
                         {editableRoles.map((role) => (
-                          <SelectItem key={role} value={role}>{capitalize(role)}</SelectItem>
+                          <SelectItem key={role} value={role}>{roleLabel(role, t)}</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                   ) : (
-                    <span className="text-xs capitalize text-text-tertiary">{member.role}</span>
+                    <span className="text-xs text-text-tertiary">{roleLabel(member.role, t)}</span>
                   )}
                 </div>
               );
@@ -281,8 +284,4 @@ export function CloudMembersView({
       </div>
     </div>
   );
-}
-
-function capitalize(value: string): string {
-  return value[0]?.toUpperCase() + value.slice(1);
 }

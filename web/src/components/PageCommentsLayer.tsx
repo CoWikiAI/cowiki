@@ -11,22 +11,9 @@ import type { PageComment } from '@/api';
 import { AvatarBadge } from '@/components/ui/avatar-badge';
 import { buildSnapshotMaps, mapWithSurviving, type MappedAnchor } from '@/lib/comment-anchor';
 import { C, fonts, shadows } from '@/lib/design';
+import { commentRelTime } from '@/lib/i18n-labels';
+import { useI18n } from '@/lib/I18nContext';
 import type { CommentMember, PageCommentStore } from '@/lib/page-comment-store';
-
-// ── identity helpers ───────────────────────────────────────────────────────
-function relTime(iso: string): string {
-  const timestamp = new Date(iso).getTime();
-  if (!Number.isFinite(timestamp)) return 'recently';
-  const s = Math.max(0, (Date.now() - timestamp) / 1000);
-  if (s < 60) return 'now';
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  return `${Math.floor(s / 86400)}d`;
-}
-function relTimeAgo(iso: string): string {
-  const value = relTime(iso);
-  return value === 'now' || value === 'recently' ? value : `${value} ago`;
-}
 function quoteOf(source: string, start: number, end: number): string {
   const text = source
     .split('\n')
@@ -151,6 +138,7 @@ export function CommentsProvider(props: CommentsProviderProps) {
 }
 
 function CommentsSession({ store, pageSlug, source, articleRef, openPanel = false, openLineage = false, children }: CommentsProviderProps) {
+  const { t, tl } = useI18n();
   const [comments, setComments] = useState<PageComment[]>([]);
   const [snapshots, setSnapshots] = useState<{ content_hash: string; source: string }[]>([]);
   const [members, setMembers] = useState<CommentMember[]>([]);
@@ -178,11 +166,11 @@ function CommentsSession({ store, pageSlug, source, articleRef, openPanel = fals
       setComments(res.comments);
       setSnapshots(res.snapshots);
     } catch (cause) {
-      if (id === requestId.current) setError(cause instanceof Error ? cause.message : 'Could not load comments.');
+      if (id === requestId.current) setError(cause instanceof Error ? cause.message : t('Could not load comments.'));
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [store, pageSlug]);
+  }, [store, pageSlug, t]);
 
   useEffect(() => {
     void reload();
@@ -197,9 +185,15 @@ function CommentsSession({ store, pageSlug, source, articleRef, openPanel = fals
   // Reset the focused thread when navigating to a different page.
   useEffect(() => { setActiveId(null); }, [pageSlug]);
 
+  // Local comments are all by "You"; a Cloud member's own name is never translated.
+  const isLocal = store?.scope === 'local';
+  const shownMembers = useMemo(
+    () => (isLocal ? members.map((member) => ({ ...member, name: tl(member.name) })) : members),
+    [isLocal, members, tl],
+  );
   const nameOf = useCallback(
-    (uid: string) => members.find((m) => m.id === uid)?.name ?? uid.slice(0, 8),
-    [members],
+    (uid: string) => shownMembers.find((m) => m.id === uid)?.name ?? uid.slice(0, 8),
+    [shownMembers],
   );
 
   const threads = useMemo<Thread[]>(() => {
@@ -282,7 +276,7 @@ function CommentsSession({ store, pageSlug, source, articleRef, openPanel = fals
       await operation();
       await reload();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not update comment.');
+      setError(cause instanceof Error ? cause.message : t('Could not update comment.'));
     }
   };
 
@@ -294,9 +288,9 @@ function CommentsSession({ store, pageSlug, source, articleRef, openPanel = fals
     lineageOpen, setLineageOpen,
     lineageTriggerRef,
     composing, cancelCompose: () => { setComposing(null); setPending(null); }, submitNew,
-    members, nameOf, currentUserId: store?.currentUserId,
-    myId: store?.currentUserId ?? 'me', myName: store?.currentUserName ?? 'You',
-    scopeLabel: store?.scopeLabel ?? '',
+    members: shownMembers, nameOf, currentUserId: store?.currentUserId,
+    myId: store?.currentUserId ?? 'me', myName: isLocal || !store ? t('You') : store.currentUserName,
+    scopeLabel: tl(store?.scopeLabel ?? ''),
     loading, error, retry: () => { void reload(); },
     onResolve: async (id, r) => { if (store) await updateThread(() => store.setResolved(id, r)); },
     onDelete: async (id) => { if (store) await updateThread(() => store.delete(id)); },
@@ -325,7 +319,7 @@ function CommentsSession({ store, pageSlug, source, articleRef, openPanel = fals
             display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 11px', color: C.onAccent,
             fontSize: 13, fontWeight: 600, borderRadius: 6, border: 'none', background: C.accent, cursor: 'pointer',
           }}>
-            <MessageSquare size={14} /> Comment
+            <MessageSquare size={14} /> {t('Comment')}
           </button>
           <div style={{ position: 'absolute', left: 46, bottom: -5, width: 10, height: 10, background: C.ink, transform: 'rotate(45deg)' }} />
         </div>
@@ -338,12 +332,13 @@ function CommentsSession({ store, pageSlug, source, articleRef, openPanel = fals
  *  nothing off a page. Place it in the page header. */
 export function CommentsHeaderToggle({ style }: { style?: React.CSSProperties }) {
   const ctx = useContext(Ctx);
+  const { t } = useI18n();
   if (!ctx || !ctx.enabled) return null;
   return (
     <button
       onClick={() => ctx.setPanelOpen(!ctx.panelOpen)}
-      title={ctx.panelOpen ? 'Hide comments' : 'Show comments'}
-      aria-label={ctx.openCount ? `Comments, ${ctx.openCount} open` : 'Comments'}
+      title={ctx.panelOpen ? t('Hide comments') : t('Show comments')}
+      aria-label={ctx.openCount ? t('Comments, {count} open', { count: ctx.openCount }) : t('Comments')}
       aria-controls="page-comments-panel"
       aria-expanded={ctx.panelOpen}
       className="hover:bg-bg-hover"
@@ -403,6 +398,7 @@ export const commentMarkdownComponents: Components = {
 // ── the right-hand comment panel ───────────────────────────────────────────
 export function CommentsPanel() {
   const ctx = useContext(Ctx);
+  const { t } = useI18n();
   const [showResolved, setShowResolved] = useState(false);
   const [showOutdated, setShowOutdated] = useState(false);
   if (!ctx) return null;
@@ -420,25 +416,25 @@ export function CommentsPanel() {
     }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px 12px 20px', flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-          <span style={{ fontSize: 13, fontWeight: 600, color: C.ink }}>Comments</span>
+          <span style={{ fontSize: 13, fontWeight: 600, color: C.ink }}>{t('Comments')}</span>
           <span style={{ fontSize: 13, color: C.faint }}>({openCount})</span>
-          <span title={scopeLabel === 'Local only' ? 'These comments stay on this device.' : 'These comments are shared with Space members.'} style={{ fontSize: 11, color: C.faint, fontWeight: 500 }}>{scopeLabel}</span>
+          <span title={scopeLabel === t('Local only') ? t('These comments stay on this device.') : t('These comments are shared with Space members.')} style={{ fontSize: 11, color: C.faint, fontWeight: 500 }}>{scopeLabel}</span>
         </div>
-        <button onClick={() => setPanelOpen(false)} title="Collapse" style={{ ...ghostBtn, padding: 5 }}>
+        <button onClick={() => setPanelOpen(false)} title={t('Collapse')} style={{ ...ghostBtn, padding: 5 }}>
           <ChevronsRight size={16} />
         </button>
       </div>
 
       <div style={{ flex: 1, overflow: 'auto', padding: '4px 16px 24px' }}>
-        {error && <div role="alert" style={{ color: C.red, fontSize: 13, padding: '12px 0' }}>{error} <button onClick={retry} style={ghostBtn}>Retry</button></div>}
-        {loading && <p role="status" style={{ color: C.muted, fontSize: 13 }}>Loading comments…</p>}
+        {error && <div role="alert" style={{ color: C.red, fontSize: 13, padding: '12px 0' }}>{error} <button onClick={retry} style={ghostBtn}>{t('Retry')}</button></div>}
+        {loading && <p role="status" style={{ color: C.muted, fontSize: 13 }}>{t('Loading comments…')}</p>}
         {!loading && !error && openCount === 0 && resolved.length === 0 && !composing && (
-          <p style={{ color: C.muted, fontSize: 13 }}>No comments yet. Select text in the page to start a discussion.</p>
+          <p style={{ color: C.muted, fontSize: 13 }}>{t('No comments yet. Select text in the page to start a discussion.')}</p>
         )}
         {composing && (
           <Composer quote={composing.quote} meId={myId} meName={myName} members={members}
-            placeholder="Add a comment…  use @ to mention" autoFocus
-            onCancel={cancelCompose} onSubmit={submitNew} primaryLabel="Comment" />
+            placeholder={t('Add a comment…  use @ to mention')} autoFocus
+            onCancel={cancelCompose} onSubmit={submitNew} primaryLabel={t('Comment')} />
         )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -454,7 +450,7 @@ export function CommentsPanel() {
         {outdated.length > 0 && (
           <button onClick={() => setShowOutdated((s) => !s)} style={{ ...ghostBtn, width: '100%', justifyContent: 'flex-start', padding: '8px 4px', fontSize: 13, marginTop: 14 }}>
             <span style={{ width: 8, height: 8, borderRadius: '50%', background: C.amber }} />
-            {outdated.length} not in your version
+            {t('{count} not in your version', { count: outdated.length })}
             {showOutdated ? <ChevronDown size={14} color={C.faint} style={{ marginLeft: 'auto' }} /> : <ChevronRight size={14} color={C.faint} style={{ marginLeft: 'auto' }} />}
           </button>
         )}
@@ -463,18 +459,18 @@ export function CommentsPanel() {
           <div style={{ marginTop: 18 }}>
             <button onClick={() => setShowResolved((s) => !s)} style={{ ...ghostBtn, width: '100%', justifyContent: 'flex-start', padding: '8px 4px', fontSize: 13 }}>
               <CheckCircle2 size={15} color={C.green} />
-              {resolved.length} resolved
+              {t('{count} resolved', { count: resolved.length })}
               {showResolved ? <ChevronDown size={14} color={C.faint} style={{ marginLeft: 'auto' }} /> : <ChevronRight size={14} color={C.faint} style={{ marginLeft: 'auto' }} />}
             </button>
-            {showResolved && resolved.map((t) => (
-              <div key={t.root.id} style={{ opacity: 0.72, padding: '10px 4px', marginTop: 2, borderTop: `1px solid ${C.lineSoft}` }}>
+            {showResolved && resolved.map((thread) => (
+              <div key={thread.root.id} style={{ opacity: 0.72, padding: '10px 4px', marginTop: 2, borderTop: `1px solid ${C.lineSoft}` }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                  <Avatar id={t.root.user_id} name={nameOf(t.root.user_id)} size={22} />
-                  <span style={{ fontSize: 13, fontWeight: 600, color: C.ink, flex: 1 }}>{nameOf(t.root.user_id)}</span>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600, color: C.green }}><Check size={13} />Resolved</span>
+                  <Avatar id={thread.root.user_id} name={nameOf(thread.root.user_id)} size={22} />
+                  <span style={{ fontSize: 13, fontWeight: 600, color: C.ink, flex: 1 }}>{nameOf(thread.root.user_id)}</span>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, fontWeight: 600, color: C.green }}><Check size={13} />{t('Resolved')}</span>
                 </div>
-                <div style={{ fontSize: 13, color: C.muted, marginBottom: 8, lineHeight: 1.5 }}>{t.root.body}</div>
-                <button onClick={() => onResolve(t.root.id, false)} style={{ ...ghostBtn, padding: '3px 6px', fontSize: 12 }}><RotateCcw size={12} /> Reopen</button>
+                <div style={{ fontSize: 13, color: C.muted, marginBottom: 8, lineHeight: 1.5 }}>{thread.root.body}</div>
+                <button onClick={() => onResolve(thread.root.id, false)} style={{ ...ghostBtn, padding: '3px 6px', fontSize: 12 }}><RotateCcw size={12} /> {t('Reopen')}</button>
               </div>
             ))}
           </div>
@@ -493,6 +489,7 @@ function CommentCard({
   onActivate: () => void; onResolve: () => void;
   onReply: (body: string) => void | Promise<void>; onDelete: (id: string) => void;
 }) {
+  const { t: tr, locale } = useI18n();
   const [replying, setReplying] = useState(false);
   const authorName = nameOf(t.root.user_id);
   const isOutdated = t.anchor.kind === 'outdated';
@@ -502,18 +499,18 @@ function CommentCard({
       <div onClick={onActivate} style={{ background: 'transparent', borderBottom: `1px solid ${C.lineSoft}`, padding: '12px 4px', cursor: 'pointer' }}>
         <div style={{ marginBottom: 9, paddingLeft: 8, borderLeft: `2.5px solid ${isOutdated ? C.amberSoft : `color-mix(in srgb, ${C.accent} 25%, ${C.panel})`}` }}>
           <span style={{ fontSize: 12, lineHeight: 1.4, color: C.faint, fontStyle: 'italic', display: '-webkit-box', WebkitLineClamp: 1, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-            {isOutdated && <span style={{ color: C.amber, fontStyle: 'normal', fontWeight: 600 }}>outdated · </span>}<Quote text={t.quote} />
+            {isOutdated && <span style={{ color: C.amber, fontStyle: 'normal', fontWeight: 600 }}>{tr('outdated · ')}</span>}<Quote text={t.quote} />
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
           <Avatar id={t.root.user_id} name={authorName} size={22} />
           <span style={{ fontSize: 13, fontWeight: 600, color: C.ink, flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{authorName}</span>
-          <span style={{ fontSize: 12, color: C.faint }}>{relTime(t.root.created_at)}</span>
+          <span style={{ fontSize: 12, color: C.faint }}>{commentRelTime(t.root.created_at, locale)}</span>
         </div>
         <div style={{ fontSize: 13, lineHeight: 1.5, color: C.ink2, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{t.root.body}</div>
         {t.replies.length > 0 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 7, fontSize: 12, color: C.faint }}>
-            <MessageSquare size={13} />{t.replies.length} {t.replies.length === 1 ? 'reply' : 'replies'}
+            <MessageSquare size={13} />{tr(t.replies.length === 1 ? '{count} reply' : '{count} replies', { count: t.replies.length })}
           </div>
         )}
       </div>
@@ -524,17 +521,17 @@ function CommentCard({
     <div onClick={onActivate} style={{ background: C.sidebar, borderLeft: `2px solid ${isOutdated ? C.amber : C.accent}`, borderRadius: 6, padding: '12px 12px 11px', cursor: 'pointer', position: 'relative' }}>
       <div style={{ display: 'flex', gap: 8, marginBottom: 11, paddingLeft: 9, borderLeft: `2.5px solid ${isOutdated ? C.amber : C.accent}` }}>
         <span style={{ fontSize: 13, lineHeight: 1.45, color: C.muted, fontStyle: 'italic', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-          {isOutdated && <span style={{ color: C.amber, fontStyle: 'normal', fontWeight: 600 }}>outdated · </span>}<Quote text={t.quote} />
+          {isOutdated && <span style={{ color: C.amber, fontStyle: 'normal', fontWeight: 600 }}>{tr('outdated · ')}</span>}<Quote text={t.quote} />
         </span>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 7 }}>
         <Avatar id={t.root.user_id} name={authorName} size={26} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 13, fontWeight: 600, color: C.ink, lineHeight: 1.2 }}>{authorName}</div>
-          <div style={{ fontSize: 12, color: C.faint }}>{relTimeAgo(t.root.created_at)}</div>
+          <div style={{ fontSize: 12, color: C.faint }}>{commentRelTime(t.root.created_at, locale, true)}</div>
         </div>
         {t.root.user_id === currentUserId ? (
-          <button onClick={(e) => { e.stopPropagation(); onDelete(t.root.id); }} title="Delete" style={{ ...ghostBtn, padding: 4 }}><Trash2 size={14} /></button>
+          <button onClick={(e) => { e.stopPropagation(); onDelete(t.root.id); }} title={tr('Delete')} style={{ ...ghostBtn, padding: 4 }}><Trash2 size={14} /></button>
         ) : (
           <MoreHorizontal size={15} color={C.faint} />
         )}
@@ -549,7 +546,7 @@ function CommentCard({
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 7, marginBottom: 1 }}>
                   <span style={{ fontSize: 13, fontWeight: 600, color: C.ink }}>{nameOf(r.user_id)}</span>
-                  <span style={{ fontSize: 11, color: C.faint }}>{relTime(r.created_at)}</span>
+                  <span style={{ fontSize: 11, color: C.faint }}>{commentRelTime(r.created_at, locale)}</span>
                 </div>
                 <div style={{ fontSize: 13, lineHeight: 1.5, color: C.ink2 }}>{r.body}</div>
               </div>
@@ -560,15 +557,15 @@ function CommentCard({
 
       {!replying ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
-          <button onClick={(e) => { e.stopPropagation(); setReplying(true); }} style={ghostBtn}><Reply size={14} />Reply</button>
+          <button onClick={(e) => { e.stopPropagation(); setReplying(true); }} style={ghostBtn}><Reply size={14} />{tr('Reply')}</button>
           <div style={{ flex: 1 }} />
-          <button onClick={(e) => { e.stopPropagation(); onResolve(); }} style={{ ...ghostBtn, color: C.green }}><Check size={15} />Resolve</button>
+          <button onClick={(e) => { e.stopPropagation(); onResolve(); }} style={{ ...ghostBtn, color: C.green }}><Check size={15} />{tr('Resolve')}</button>
         </div>
       ) : (
         <div onClick={(e) => e.stopPropagation()}>
-          <Composer meId={meId} meName={meName} members={members} placeholder="Reply…" autoFocus compact
+          <Composer meId={meId} meName={meName} members={members} placeholder={tr('Reply…')} autoFocus compact
             onCancel={() => setReplying(false)}
-            onSubmit={async (body) => { await onReply(body); setReplying(false); }} primaryLabel="Send" />
+            onSubmit={async (body) => { await onReply(body); setReplying(false); }} primaryLabel={tr('Send')} />
         </div>
       )}
     </div>
@@ -583,6 +580,7 @@ function Composer({
   placeholder?: string; autoFocus?: boolean; compact?: boolean;
   onCancel: () => void; onSubmit: (body: string) => void | Promise<void>; primaryLabel: string;
 }) {
+  const { t } = useI18n();
   const [value, setValue] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -611,7 +609,7 @@ function Composer({
     try {
       await onSubmit(value);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save comment. Try again.');
+      setError(cause instanceof Error ? cause.message : t('Could not save comment. Try again.'));
     } finally {
       submitting.current = false;
       setSending(false);
@@ -634,10 +632,10 @@ function Composer({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderTop: `1px solid ${C.lineSoft}` }}>
             <AtSign size={15} color={C.faint} />
             <div style={{ flex: 1 }} />
-            <button onClick={onCancel} disabled={sending} style={{ ...ghostBtn, padding: '5px 9px' }}>Cancel</button>
+            <button onClick={onCancel} disabled={sending} style={{ ...ghostBtn, padding: '5px 9px' }}>{t('Cancel')}</button>
             <button onClick={() => void submit()} disabled={!value.trim() || sending}
               style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '5px 12px', borderRadius: 6, border: 'none', background: value.trim() ? C.accent : C.line, color: value.trim() ? C.onAccent : C.faint, fontSize: 13, fontWeight: 600, cursor: value.trim() ? 'pointer' : 'default' }}>
-              {sending ? 'Sending…' : primaryLabel}
+              {sending ? t('Sending…') : primaryLabel}
             </button>
           </div>
           {error && <p role="alert" style={{ color: C.red, fontSize: 12, padding: '0 10px 8px' }}>{error}</p>}

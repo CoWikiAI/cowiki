@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import { bundleHtmlFile, type HtmlAssetReader } from '../lib/html-file';
 import { HtmlPreview } from './HtmlPreview';
 import { C, fonts } from '../lib/design';
+import { useI18n } from '../lib/I18nContext';
 
 export function HtmlFileReader({ source, path, readAsset }: { source: string; path: string; readAsset: HtmlAssetReader }) {
+  const { t } = useI18n();
   const [result, setResult] = useState<{ html: string; warnings: string[] } | null>(null);
   const [error, setError] = useState('');
   const [showSource, setShowSource] = useState(false);
@@ -14,13 +16,13 @@ export function HtmlFileReader({ source, path, readAsset }: { source: string; pa
   }, [source, path, readAsset]);
   return <section style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', background: C.panel }}>
     <header style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 20px', borderBottom: `1px solid ${C.line}`, fontSize: 12, color: C.muted }}>
-      <span style={{ flex: 1 }}>HTML · Read-only · Local resources only</span>
-      <button type="button" onClick={() => setShowSource(!showSource)} style={{ cursor: 'pointer', border: 0, background: 'none', color: C.accent }}>{showSource ? 'Preview' : 'Source'}</button>
+      <span style={{ flex: 1 }}>{t('HTML · Read-only · Local resources only')}</span>
+      <button type="button" onClick={() => setShowSource(!showSource)} style={{ cursor: 'pointer', border: 0, background: 'none', color: C.accent }}>{showSource ? t('Preview') : t('Source')}</button>
     </header>
     {error && <p role="alert">{error}</p>}
-    {result && result.warnings.length > 0 && <details style={{ padding: '6px 20px', fontSize: 12, color: C.muted, maxHeight: 140, overflow: 'auto', flexShrink: 0 }}><summary>{result.warnings.length} resources could not be loaded</summary>{result.warnings.map(w => <p key={w}>{w}</p>)}</details>}
+    {result && result.warnings.length > 0 && <details style={{ padding: '6px 20px', fontSize: 12, color: C.muted, maxHeight: 140, overflow: 'auto', flexShrink: 0 }}><summary>{t('{count} resources could not be loaded', { count: result.warnings.length })}</summary>{result.warnings.map(w => <p key={w}>{w}</p>)}</details>}
     {showSource ? <pre style={{ flex: 1, margin: 0, padding: 20, overflow: 'auto', fontFamily: fonts.mono, fontSize: 12 }}>{source}</pre>
-      : result ? <HtmlPreview title="Local HTML document" source={result.html} />
-      : !error && <p role="status" style={{ padding: 20 }}>Loading local HTML resources…</p>}
+      : result ? <HtmlPreview title={t('Local HTML document')} source={result.html} />
+      : !error && <p role="status" style={{ padding: 20 }}>{t('Loading local HTML resources…')}</p>}
   </section>;
 }

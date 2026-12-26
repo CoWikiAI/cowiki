@@ -87,7 +87,7 @@ export function SpaceIconPicker({
               <button
                 key={emoji}
                 type="button"
-                aria-label={`Select ${emoji}`}
+                aria-label={t('Select {emoji}', { emoji })}
                 onClick={() => selectIcon(emoji)}
                 className={`flex size-9 items-center justify-center rounded-md text-lg transition-colors ${
                   isSelected

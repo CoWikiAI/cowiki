@@ -18,6 +18,7 @@ test('checkpoint names use the user local date and time', () => {
   const localTime = new Date(2026, 6, 15, 23, 5);
 
   assert.equal(defaultCheckpointName(localTime), 'Checkpoint 2026-07-15 23:05');
+  assert.equal(defaultCheckpointName(localTime, 'zh-CN'), '快照 2026-07-15 23:05');
 });
 
 test('the current draft says how many files changed', () => {
@@ -59,6 +60,8 @@ test('a diff hunk is labelled by the lines it shows', () => {
   assert.equal(hunkLabel('@@ -1,2 +1,3 @@'), 'Lines 1–3');
   assert.equal(hunkLabel('@@ -8 +9 @@ ## Notes'), 'Line 9 · ## Notes');
   assert.equal(hunkLabel('not a hunk'), 'not a hunk');
+  assert.equal(hunkLabel('@@ -1,2 +1,3 @@', 'zh-CN'), '第 1–3 行');
+  assert.equal(hunkLabel('@@ -8 +9 @@ ## Notes', 'zh-CN'), '第 9 行 · ## Notes');
 });
 
 test('checkpoint times and short ages read naturally in Chinese', async () => {

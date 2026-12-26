@@ -352,7 +352,7 @@ export function TasksView({ workspaceSlug, directory, journal, onOpenPage, onTog
                       checked={column.status === 'done'}
                       disabled={pending.has(key)}
                       onChange={() => { void move(task, column.status === 'done' ? 'todo' : 'done'); }}
-                      aria-label={column.status === 'done' ? `Reopen ${task.text}` : `Complete ${task.text}`}
+                      aria-label={t(column.status === 'done' ? 'Reopen {task}' : 'Complete {task}', { task: task.text })}
                       className="mt-[2px]"
                     />
                     <button
@@ -364,17 +364,17 @@ export function TasksView({ workspaceSlug, directory, journal, onOpenPage, onTog
                       )}
                     >
                       {(task.priority === 'highest' || task.priority === 'high') && (
-                        <span title={`${task.priority} priority`} className="mr-1 text-red">!</span>
+                        <span title={t(task.priority === 'highest' ? 'highest priority' : 'high priority')} className="mr-1 text-red">!</span>
                       )}
                       {readable(task.text)}
                     </button>
                     {column.status === 'todo' && (
-                      <button type="button" onClick={() => { void move(task, 'doing'); }} disabled={pending.has(key)} className="rounded p-0.5 text-text-faint opacity-0 transition-opacity hover:text-text group-hover:opacity-100 focus-visible:opacity-100" aria-label={`Start ${task.text}`} title={t('Start')}>
+                      <button type="button" onClick={() => { void move(task, 'doing'); }} disabled={pending.has(key)} className="rounded p-0.5 text-text-faint opacity-0 transition-opacity hover:text-text group-hover:opacity-100 focus-visible:opacity-100" aria-label={t('Start {task}', { task: task.text })} title={t('Start')}>
                         <Play className="size-3" />
                       </button>
                     )}
                     {column.status === 'doing' && (
-                      <button type="button" onClick={() => { void move(task, 'todo'); }} disabled={pending.has(key)} className="rounded p-0.5 text-text-faint opacity-0 transition-opacity hover:text-text group-hover:opacity-100 focus-visible:opacity-100" aria-label={`Move ${task.text} back to To do`} title={t('Move back to To do')}>
+                      <button type="button" onClick={() => { void move(task, 'todo'); }} disabled={pending.has(key)} className="rounded p-0.5 text-text-faint opacity-0 transition-opacity hover:text-text group-hover:opacity-100 focus-visible:opacity-100" aria-label={t('Move {task} back to To do', { task: task.text })} title={t('Move back to To do')}>
                         <Undo2 className="size-3" />
                       </button>
                     )}
@@ -416,7 +416,7 @@ export function TasksView({ workspaceSlug, directory, journal, onOpenPage, onTog
 
       <ViewTabs label={t('Task lists')} className="flex-wrap gap-y-1" tabs={tabs.map(([id, label]) => ({ id, label, count: counts[id] }))} value={filter} onChange={selectFilter} />
 
-      {error && <div role="alert" className="mb-3 text-small text-red">{error}</div>}
+      {error && <div role="alert" className="mb-3 text-small text-red">{tl(error)}</div>}
 
       {(filter === 'today' || filter === 'upcoming') && (
         <form onSubmit={add} className="group -mx-2 mb-3 flex items-center gap-2.5 rounded-md px-2 py-1 transition-colors focus-within:bg-bg-hover/60 hover:bg-bg-hover/60">
@@ -484,7 +484,7 @@ export function TasksView({ workspaceSlug, directory, journal, onOpenPage, onTog
                           checked={done}
                           disabled={pending.has(key)}
                           onChange={() => { void toggle(task); }}
-                          aria-label={done ? `Reopen ${task.text}` : `Complete ${task.text}`}
+                          aria-label={t(done ? 'Reopen {task}' : 'Complete {task}', { task: task.text })}
                           className="mt-[3.5px]"
                         />
                         <button
@@ -498,7 +498,7 @@ export function TasksView({ workspaceSlug, directory, journal, onOpenPage, onTog
                             task.status === 'cancelled' && 'line-through',
                           )}>
                             {task.priority && task.priority !== 'medium' && task.priority !== 'low' && task.priority !== 'lowest' && (
-                              <span title={`${task.priority} priority`} className="mr-1 text-red">!</span>
+                              <span title={t(task.priority === 'highest' ? 'highest priority' : 'high priority')} className="mr-1 text-red">!</span>
                             )}
                             {readable(task.text)}
                           </span>

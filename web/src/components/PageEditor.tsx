@@ -20,6 +20,7 @@ import {
   type DocumentSnapshot,
 } from '@/lib/versioned-document';
 import { restoreSystemFrontmatter, splitSystemFrontmatter } from '@/lib/page-frontmatter';
+import { useI18n } from '@/lib/I18nContext';
 
 type SaveFeedback = { type: 'saved' | 'error'; text: string } | null;
 
@@ -80,6 +81,7 @@ export const PageEditor = forwardRef<PageEditorHandle, {
   initialCursorTop,
   header,
 }, ref) {
+  const { t } = useI18n();
   const scroller = useRef<HTMLDivElement>(null);
   const [feedback, setFeedback] = useState<SaveFeedback>(null);
   const [externalConflict, setExternalConflict] = useState<ExternalConflict | null>(null);
@@ -112,14 +114,14 @@ export const PageEditor = forwardRef<PageEditorHandle, {
         }
         if (feedbackTimer.current !== null) window.clearTimeout(feedbackTimer.current);
         if (manualSaveRequested.current) {
-          setFeedback({ type: 'saved', text: 'Saved locally' });
+          setFeedback({ type: 'saved', text: t('Saved locally') });
           feedbackTimer.current = window.setTimeout(() => setFeedback(null), 1600);
         } else {
           setFeedback(null);
         }
         return true;
       } catch (e) {
-        setFeedback({ type: 'error', text: e instanceof Error ? e.message : 'Failed to save' });
+        setFeedback({ type: 'error', text: e instanceof Error ? e.message : t('Failed to save') });
         return false;
       } finally {
         manualSaveRequested.current = false;
@@ -130,7 +132,7 @@ export const PageEditor = forwardRef<PageEditorHandle, {
     });
     inFlight.current = work;
     return work;
-  }, [onSave]);
+  }, [onSave, t]);
 
   const scheduleSave = useCallback((doc: string) => {
     latestBody.current = doc;
@@ -241,11 +243,11 @@ export const PageEditor = forwardRef<PageEditorHandle, {
       initialPage.current = external;
       savedBody.current = latestBody.current;
       setExternalConflict(null);
-      setFeedback({ type: 'saved', text: 'Kept your version' });
+      setFeedback({ type: 'saved', text: t('Kept your version') });
     } catch (cause) {
-      setFeedback({ type: 'error', text: cause instanceof Error ? cause.message : 'The file changed again' });
+      setFeedback({ type: 'error', text: cause instanceof Error ? cause.message : t('The file changed again') });
     }
-  }, [externalConflict, onSave]);
+  }, [externalConflict, onSave, t]);
 
   // Warn before closing the tab with unsaved edits.
   useEffect(() => {
@@ -317,18 +319,19 @@ export const PageEditor = forwardRef<PageEditorHandle, {
       </div>}
 
       {externalConflict && <div style={{
-        position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)', zIndex: 12,
-        display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', borderRadius: 8,
+        position: 'absolute', top: 12, left: 12, right: 12, marginInline: 'auto', zIndex: 12,
+        display: 'flex', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap',
+        gap: 10, padding: '9px 12px', borderRadius: 8, width: 'max-content', maxWidth: 'calc(100% - 24px)',
         background: C.panel, border: `1px solid ${C.redSoft}`, boxShadow: shadows.overlay,
         font: `500 12px ${fonts.sans}`, color: C.ink2,
       }}>
-        <span>{externalConflict.kind === 'deleted'
-          ? 'The file was deleted or renamed in the Agent terminal.'
-          : 'The file changed in the Agent terminal.'}</span>
+        <span style={{ minWidth: 0 }}>{externalConflict.kind === 'deleted'
+          ? t('The file was deleted or renamed in the Agent terminal.')
+          : t('The file changed in the Agent terminal.')}</span>
         <button type="button" onClick={reloadExternal} style={conflictButtonStyle}>
-          {externalConflict.kind === 'deleted' ? 'Accept deletion' : 'Reload Agent version'}
+          {externalConflict.kind === 'deleted' ? t('Accept deletion') : t('Reload Agent version')}
         </button>
-        <button type="button" onClick={() => { void keepHumanVersion(); }} style={{ ...conflictButtonStyle, background: C.ink, color: C.onAccent }}>Keep my version</button>
+        <button type="button" onClick={() => { void keepHumanVersion(); }} style={{ ...conflictButtonStyle, background: C.ink, color: C.onAccent }}>{t('Keep my version')}</button>
       </div>}
     </div>
   );

@@ -1,20 +1,31 @@
 import { parsePatch } from 'diff';
 
 import type { DiffHunk, DiffLine, FileDiff } from '../api';
+import type { TranslationKey } from '../lib/i18n.ts';
 import { CloudApiError } from './client.ts';
 import type { CloudPullRequestDiff } from './client';
 
-export function cloudMergeErrorMessage(error: unknown): string {
+type Translate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
+
+const englishTranslate: Translate = (key, vars) => (
+  vars
+    ? key.replace(/\{(\w+)\}/g, (match, name: string) => (
+      Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
+    ))
+    : key
+);
+
+export function cloudMergeErrorMessage(error: unknown, t: Translate = englishTranslate): string {
   if (error instanceof CloudApiError && error.code === 'stale_head') {
-    return 'This pull request changed. Review the latest head before merging.';
+    return t('This pull request changed. Review the latest head before merging.');
   }
   if (error instanceof CloudApiError && error.code === 'merge_conflict') {
     const paths = error.conflicts?.join(', ');
     return paths
-      ? `This pull request conflicts with the latest Cloud main in: ${paths}.`
-      : 'This pull request conflicts with the latest Cloud main.';
+      ? t('This pull request conflicts with the latest Cloud main in: {paths}.', { paths })
+      : t('This pull request conflicts with the latest Cloud main.');
   }
-  return error instanceof Error ? error.message : 'Merge failed.';
+  return error instanceof Error ? error.message : t('Merge failed.');
 }
 
 export function cloudDiffToFileDiffs(diff: CloudPullRequestDiff): FileDiff[] {

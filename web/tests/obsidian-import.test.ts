@@ -139,6 +139,26 @@ test('the report summarises counts, journal and problems', () => {
   assert.match(report, /`talk.wav`\n {2}- …and 2 more/);
 });
 
+test('the import report follows the interface language', () => {
+  const vault = scan({ unresolvedLinks: 3, unresolvedExamples: ['a.md: [[Missing]]'] });
+  const report = importReportMarkdown(
+    vault,
+    planImport(vault),
+    new Date(2026, 9, 31),
+    '/Users/me/cowiki/TheVault (CoWiki)',
+    (key, vars) => translate('zh-CN', key, vars),
+  );
+  assert.match(report, /title: "CoWiki 导入报告"/);
+  // The dialog promises the report under the same name.
+  assert.match(
+    translate('zh-CN', 'A report with everything found is added to the new Space as “CoWiki Import Report”.'),
+    /“CoWiki 导入报告”/,
+  );
+  assert.match(report, /## 复制了哪些内容/);
+  assert.match(report, /\| Markdown 笔记 \| 5 \|/);
+  assert.match(report, /未解析链接：3。/);
+});
+
 test('import folder names are filesystem-safe', () => {
   assert.equal(importFolderName('Work/Notes: 2026'), 'Work-Notes- 2026 (CoWiki)');
   assert.equal(importFolderName('  '), 'Obsidian (CoWiki)');

@@ -138,9 +138,9 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-function list(items: string[], more = 0): string[] {
+function list(items: string[], more = 0, t: Translate = englishTranslate): string[] {
   const lines = items.map((item) => `  - \`${item.replaceAll('`', "'")}\``);
-  if (more > 0) lines.push(`  - …and ${more} more`);
+  if (more > 0) lines.push(`  - ${t('…and {count} more', { count: more })}`);
   return lines;
 }
 
@@ -199,65 +199,84 @@ export function importWarnings(scan: VaultScan, t: Translate = englishTranslate)
   return warnings;
 }
 
-export function importReportMarkdown(scan: VaultScan, plan: ImportPlan, importedAt: Date, destination: string): string {
+export function importReportMarkdown(
+  scan: VaultScan,
+  plan: ImportPlan,
+  importedAt: Date,
+  destination: string,
+  t: Translate = englishTranslate,
+): string {
   const date = `${importedAt.getFullYear()}-${String(importedAt.getMonth() + 1).padStart(2, '0')}-${String(importedAt.getDate()).padStart(2, '0')}`;
-  const journalWhere = plan.journal.folder ? `\`${plan.journal.folder}/\`` : 'the Space root';
+  const journalWhere = plan.journal.folder ? `\`${plan.journal.folder}/\`` : t('the Space root');
   const journalHow = {
-    'obsidian-settings': 'from the vault\'s Daily Notes settings',
-    detected: 'detected from date-named notes',
-    default: 'CoWiki default (no daily notes found)',
+    'obsidian-settings': t('from the vault\'s Daily Notes settings'),
+    detected: t('detected from date-named notes'),
+    default: t('CoWiki default (no daily notes found)'),
   }[plan.journalSource];
   const attachments = Object.entries(scan.attachmentTypes)
     .sort((left, right) => right[1] - left[1])
     .map(([extension, count]) => `${extension} ${count}`)
-    .join(', ') || 'none';
-  const warnings = importWarnings(scan);
+    .join(', ') || t('none');
+  const warnings = importWarnings(scan, t);
+  const title = t('CoWiki Import Report');
   const lines = [
     '---',
     'type: Note',
-    'title: "CoWiki Import Report"',
-    `description: "Obsidian vault ${scan.vaultName.replaceAll('"', "'")} imported on ${date}"`,
+    `title: "${title}"`,
+    `description: "${t('Obsidian vault {name} imported on {date}', { name: scan.vaultName.replaceAll('"', "'"), date })}"`,
     '---',
     '',
-    '# CoWiki Import Report',
+    `# ${title}`,
     '',
-    `Imported **${scan.vaultName}** on ${date}. The original vault at \`${scan.vaultPath}\` was only read; this Space is a copy at \`${destination}\`.`,
+    t('Imported **{name}** on {date}. The original vault at `{path}` was only read; this Space is a copy at `{destination}`.', {
+      name: scan.vaultName, date, path: scan.vaultPath, destination,
+    }),
     '',
-    '## What was copied',
+    `## ${t('What was copied')}`,
     '',
-    '| Item | Count |',
+    `| ${t('Item')} | ${t('Count')} |`,
     '| --- | --- |',
-    `| Markdown notes | ${scan.markdownFiles} |`,
-    `| Attachments | ${scan.attachmentFiles} (${attachments}) |`,
-    `| Other files | ${scan.otherFiles} |`,
-    `| Folders | ${scan.folders} |`,
-    `| Total size | ${formatBytes(scan.totalBytes)} |`,
+    `| ${t('Markdown notes')} | ${scan.markdownFiles} |`,
+    `| ${t('Attachments')} | ${scan.attachmentFiles} (${attachments}) |`,
+    `| ${t('Other files')} | ${scan.otherFiles} |`,
+    `| ${t('Folders')} | ${scan.folders} |`,
+    `| ${t('Total size')} | ${formatBytes(scan.totalBytes)} |`,
     '',
-    'Folder structure, Markdown, attachments, frontmatter properties and `.obsidian` settings are kept as they were. The import is recorded as the first commit in History; CoWiki\'s format normalization (adding `type`/`title` properties where missing and a folder listing `index.md` per folder) is a separate second commit you can inspect.',
+    t('Folder structure, Markdown, attachments, frontmatter properties and `.obsidian` settings are kept as they were. The import is recorded as the first commit in History; CoWiki\'s format normalization (adding `type`/`title` properties where missing and a folder listing `index.md` per folder) is a separate second commit you can inspect.'),
     '',
-    '## Links and syntax',
+    `## ${t('Links and syntax')}`,
     '',
-    `- Wikilinks: ${scan.wikilinks} (${scan.embeds} embeds, ${scan.headingLinks} heading links, ${scan.blockLinks} block links); Markdown links: ${scan.markdownLinks}.`,
-    `- Unresolved links: ${scan.unresolvedLinks}.`,
-    `- Tags: ${scan.tags}; callouts: ${scan.callouts}; block IDs: ${scan.blockIds}; task lines: ${scan.taskLines}.`,
-    '- `[[Name]]`, `[[Name|alias]]`, `[[Name#Heading]]` and `![[image.png]]` work in reading and editing views. Block links open the page (scrolling to the block is not supported yet); note embeds show as links.',
+    `- ${t('Wikilinks: {wikilinks} ({embeds} embeds, {headingLinks} heading links, {blockLinks} block links); Markdown links: {markdownLinks}.', {
+      wikilinks: scan.wikilinks, embeds: scan.embeds, headingLinks: scan.headingLinks, blockLinks: scan.blockLinks, markdownLinks: scan.markdownLinks,
+    })}`,
+    `- ${t('Unresolved links: {count}.', { count: scan.unresolvedLinks })}`,
+    `- ${t('Tags: {tags}; callouts: {callouts}; block IDs: {blockIds}; task lines: {taskLines}.', {
+      tags: scan.tags, callouts: scan.callouts, blockIds: scan.blockIds, taskLines: scan.taskLines,
+    })}`,
+    `- ${t('`[[Name]]`, `[[Name|alias]]`, `[[Name#Heading]]` and `![[image.png]]` work in reading and editing views. Block links open the page (scrolling to the block is not supported yet); note embeds show as links.')}`,
     '',
-    '## Journal',
+    `## ${t('Journal')}`,
     '',
-    `- Location ${journalWhere}, format \`${plan.journal.format}\` (${journalHow}); ${plan.journalEntries} existing entries recognised.`,
-    plan.journal.template ? `- New entries use the template \`${plan.journal.template}\`.` : '- New entries use CoWiki\'s Plan / Notes / Review layout.',
-    '- Change this under Modules & settings in the Space menu (click the Space name).',
+    `- ${t('Location {where}, format `{format}` ({how}); {count} existing entries recognised.', {
+      where: journalWhere, format: plan.journal.format, how: journalHow, count: plan.journalEntries,
+    })}`,
+    plan.journal.template
+      ? `- ${t('New entries use the template `{template}`.', { template: plan.journal.template })}`
+      : `- ${t('New entries use CoWiki\'s Plan / Notes / Review layout.')}`,
+    `- ${t('Change this under Modules & settings in the Space menu (click the Space name).')}`,
     '',
   ];
   if (scan.communityPlugins.length > 0) {
-    lines.push('## Obsidian plugins', '', `Enabled community plugins: ${scan.communityPlugins.map((plugin) => `\`${plugin}\``).join(', ')}. Plugin-specific syntax is kept as text.`, '');
+    lines.push(`## ${t('Obsidian plugins')}`, '', t('Enabled community plugins: {plugins}. Plugin-specific syntax is kept as text.', {
+      plugins: scan.communityPlugins.map((plugin) => `\`${plugin}\``).join(', '),
+    }), '');
   }
   if (warnings.length > 0) {
-    lines.push('## Check these', '');
+    lines.push(`## ${t('Check these')}`, '');
     for (const warning of warnings) lines.push(`- ${warning.level === 'warning' ? '⚠️' : 'ℹ️'} ${warning.text}`);
     lines.push('');
   }
-  const details: Array<[string, string[], number]> = [
+  const details: Array<[TranslationKey, string[], number]> = [
     ['Unresolved link examples', scan.unresolvedExamples, Math.max(0, scan.unresolvedLinks - scan.unresolvedExamples.length)],
     ['Notes with invalid frontmatter', scan.invalidFrontmatter, 0],
     ['Notes named index.md / log.md', scan.reservedNames, 0],
@@ -265,21 +284,21 @@ export function importReportMarkdown(scan: VaultScan, plan: ImportPlan, imported
     ['Non-UTF-8 notes', scan.nonUtf8Files, 0],
     ['Large files left out of version history (listed in .gitignore)', scan.largeFileExamples, Math.max(0, scan.largeFiles - scan.largeFileExamples.length)],
   ];
-  for (const [title, items, more] of details) {
+  for (const [heading, items, more] of details) {
     if (items.length === 0) continue;
-    lines.push(`### ${title}`, '', ...list(items, more), '');
+    lines.push(`### ${t(heading)}`, '', ...list(items, more, t), '');
   }
   if (scan.duplicateNames.length > 0) {
-    lines.push('### Note names used in several folders', '');
+    lines.push(`### ${t('Note names used in several folders')}`, '');
     for (const duplicate of scan.duplicateNames) {
       lines.push(`- **${duplicate.name}**: ${duplicate.paths.map((path) => `\`${path}\``).join(', ')}`);
     }
     if (scan.duplicateNameCount > scan.duplicateNames.length) {
-      lines.push(`- …and ${scan.duplicateNameCount - scan.duplicateNames.length} more`);
+      lines.push(`- ${t('…and {count} more', { count: scan.duplicateNameCount - scan.duplicateNames.length })}`);
     }
     lines.push('');
   }
-  lines.push('## Retry', '', 'If the import stopped part-way, import the same vault into the same folder again; files are copied again and the vault stays untouched.', '');
+  lines.push(`## ${t('Retry')}`, '', t('If the import stopped part-way, import the same vault into the same folder again; files are copied again and the vault stays untouched.'), '');
   return lines.join('\n');
 }
 

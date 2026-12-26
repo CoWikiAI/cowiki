@@ -34,10 +34,28 @@
   text-wrap: balance;
 }
 
+/* CJK has no spaces, so the default break can split 智能体 across lines.
+   Keep those words intact. The Chinese slogan is wider than the 440px
+   column, so only this title may grow; buttons stay on the column width. */
+:lang(zh-CN) .login-column h1 {
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  letter-spacing: 0;
+  line-height: 1.28;
+  word-break: keep-all;
+  line-break: strict;
+}
+
 .login-tagline {
   margin: 14px 0 0;
   color: var(--color-text-tertiary);
   font-size: 14px;
+}
+
+.login-language {
+  width: min(220px, 100%);
+  margin-top: 20px;
 }
 
 .login-actions {

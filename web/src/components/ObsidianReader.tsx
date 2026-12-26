@@ -13,6 +13,7 @@ import {
 import type { Components } from 'react-markdown';
 import { CALLOUT_SEP, calloutOf } from '@/lib/callouts';
 import { C } from '@/lib/design';
+import { useI18n } from '@/lib/I18nContext';
 import { assigneeFromHref, wikilinkFromHref } from '@/lib/obsidian-markdown';
 import { openExternalUrl } from '@/external-links';
 import { HighlightedCode } from './HighlightedCode';
@@ -29,6 +30,7 @@ export interface ReaderCallbacks {
 const REMOTE = /^(https?:|data:|blob:)/i;
 
 function AssetImage({ src, alt, loadAsset, ...rest }: ImgHTMLAttributes<HTMLImageElement> & { loadAsset?: (src: string) => Promise<string> }) {
+  const { t } = useI18n();
   const raw = typeof src === 'string' ? src : '';
   const remote = REMOTE.test(raw);
   const [resolved, setResolved] = useState<{ src: string; url: string | null; error: string | null } | null>(null);
@@ -60,7 +62,7 @@ function AssetImage({ src, alt, loadAsset, ...rest }: ImgHTMLAttributes<HTMLImag
         border: `1px dashed ${C.line}`, color: current?.error ? C.red : C.muted, fontSize: 13,
       }}
     >
-      {current?.error ? `Attachment not found: ${decodeURIComponent(raw)}` : 'Loading attachment…'}
+      {current?.error ? t('Attachment not found: {name}', { name: decodeURIComponent(raw) }) : t('Loading attachment…')}
     </span>
   );
 }

@@ -3,6 +3,7 @@ import { Check, Copy } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import type { CloudSpace } from './client';
 import { cloudSpaceRoute } from './routes';
+import { useI18n } from '../lib/I18nContext';
 
 export function CloudQuickSetup({
   space,
@@ -11,6 +12,7 @@ export function CloudQuickSetup({
   space: CloudSpace;
   canPublish: boolean;
 }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   if (!canPublish) {
@@ -18,13 +20,13 @@ export function CloudQuickSetup({
       <div className="h-full overflow-auto">
         <section className="w-full max-w-2xl" style={{ padding: '36px 56px 56px' }}>
           <p className="text-small font-medium text-accent">
-            Shared Space
+            {t('Shared Space')}
           </p>
           <h1 className="view-title mt-2">
-            Waiting for the first published version
+            {t('Waiting for the first published version')}
           </h1>
           <p className="mt-3 max-w-lg text-sm leading-6 text-text-tertiary">
-            The Space owner is preparing the knowledge that will appear here.
+            {t('The Space owner is preparing the knowledge that will appear here.')}
           </p>
         </section>
       </div>
@@ -45,18 +47,18 @@ export function CloudQuickSetup({
     <div className="h-full overflow-auto">
       <section className="w-full max-w-3xl" style={{ padding: '36px 56px 56px' }}>
         <h1 className="view-title">
-          Quick setup
+          {t('Quick setup')}
         </h1>
 
         <ol className="mt-7 space-y-5">
-          <SetupStep number="1" title="Install the CoWiki skill">
-            Your Agent installs the latest version after asking permission.
+          <SetupStep number="1" title={t('Install the CoWiki skill')}>
+            {t('Your Agent installs the latest version after asking permission.')}
           </SetupStep>
-          <SetupStep number="2" title="Choose a local Space">
-            You choose the folder that stays and remains editable on this device.
+          <SetupStep number="2" title={t('Choose a local Space')}>
+            {t('You choose the folder that stays and remains editable on this device.')}
           </SetupStep>
-          <SetupStep number="3" title="Publish with your Agent">
-            The first version appears here. Future updates appear after review.
+          <SetupStep number="3" title={t('Publish with your Agent')}>
+            {t('The first version appears here. Future updates appear after review.')}
           </SetupStep>
         </ol>
 
@@ -72,7 +74,7 @@ export function CloudQuickSetup({
               onClick={() => void copyPrompt()}
             >
               {copied ? <Check size={14} /> : <Copy size={14} />}
-              {copied ? 'Copied' : 'Copy prompt'}
+              {copied ? t('Copied') : t('Copy prompt')}
             </Button>
           </div>
         </div>

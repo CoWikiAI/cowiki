@@ -17,6 +17,7 @@ import {
   commentMarkdownComponents,
 } from '../components/PageCommentsLayer';
 import { cloudPageCommentStore } from '../lib/page-comment-store';
+import { useI18n } from '../lib/I18nContext';
 
 export function CloudWikiView({
   client,
@@ -37,6 +38,7 @@ export function CloudWikiView({
   currentUserId: string;
   currentUserName: string;
 }) {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const [content, setContent] = useState<CloudContent | null>(null);
   const [contentError, setContentError] = useState<{ path: string; message: string } | null>(null);
@@ -71,12 +73,12 @@ export function CloudWikiView({
         if (active) {
           setContentError({
             path: documentPath,
-            message: cause instanceof Error ? cause.message : 'Could not load this page.',
+            message: cause instanceof Error ? cause.message : t('Could not load this page.'),
           });
         }
       });
     return () => { active = false; };
-  }, [client, documentPath, space.id]);
+  }, [client, documentPath, space.id, t]);
 
   useEffect(() => {
     if (!sourcePath) return;
@@ -86,10 +88,10 @@ export function CloudWikiView({
     void client.getSourceContent(space.id, sourcePath)
       .then((next) => { if (active) setSourceContent(next); })
       .catch((cause) => {
-        if (active) setSourceError(cause instanceof Error ? cause.message : 'Could not load this Source.');
+        if (active) setSourceError(cause instanceof Error ? cause.message : t('Could not load this Source.'));
       });
     return () => { active = false; };
-  }, [client, sourcePath, space.id]);
+  }, [client, sourcePath, space.id, t]);
 
   return (
     <div className="relative h-full min-h-0">
@@ -98,7 +100,7 @@ export function CloudWikiView({
         ) : currentError ? (
           <div className="p-8"><CloudNotice tone="error">{currentError}</CloudNotice></div>
         ) : documentPath && !currentContent ? (
-          <div className="p-10 text-sm text-text-tertiary">Loading page…</div>
+          <div className="p-10 text-sm text-text-tertiary">{t('Loading page…')}</div>
         ) : currentContent ? (() => {
           const lineage = pageLineage(currentContent.content, currentContent.provenance);
           return (

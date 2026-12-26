@@ -21,6 +21,7 @@ import {
 } from '../lib/client-settings';
 import { agentDefinition, SUPPORTED_AGENTS } from '../lib/agents';
 import { LOCALE_CHOICES } from '../lib/i18n';
+import { fillSlot } from '../lib/i18n-labels';
 import { useI18n } from '../lib/I18nContext';
 import { loadTheme, setThemePreference, THEME_CHOICES, type ThemePreference } from '../lib/theme';
 
@@ -176,9 +177,9 @@ function CreateKeyDialog({
       setStep('reveal');
       onCreated();
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Failed to create key.';
+      const msg = e instanceof Error ? e.message : t('Failed to create key.');
       if (msg.includes('invalid API key') || msg.includes('Unauthorized')) {
-        setError('Authentication failed. Your session may have expired — try logging in again.');
+        setError(t('Authentication failed. Your session may have expired — try logging in again.'));
       } else {
         setError(msg);
       }
@@ -314,8 +315,11 @@ function RevokeConfirmDialog({
         </DialogHeader>
         <div className="space-y-4">
           <p className="text-sm text-muted-foreground">
-            Are you sure you want to revoke <span className="font-medium text-foreground">"{keyName}"</span>?
-            This action cannot be undone.
+            {fillSlot(
+              t('Are you sure you want to revoke {name}? This action cannot be undone.'),
+              'name',
+              <span className="font-medium text-foreground">"{keyName}"</span>,
+            )}
           </p>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={onCancel} disabled={revoking}>{t('Cancel')}</Button>
@@ -395,16 +399,16 @@ export function SettingsDialog({
       const result = await listApiKeys();
       setKeys(result);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Failed to load API keys.';
+      const msg = e instanceof Error ? e.message : t('Failed to load API keys.');
       if (msg.includes('invalid API key') || msg.includes('Unauthorized')) {
-        setError('Session expired. Please log in again to manage API keys.');
+        setError(t('Session expired. Please log in again to manage API keys.'));
       } else {
         setError(msg);
       }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (!open || !cloudConnected) return;
@@ -420,9 +424,9 @@ export function SettingsDialog({
       setKeys((prev) => prev.filter((k) => k.id !== revokeTarget.id));
       setRevokeTarget(null);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Failed to revoke key.';
+      const msg = e instanceof Error ? e.message : t('Failed to revoke key.');
       if (msg.includes('invalid API key') || msg.includes('Unauthorized')) {
-        setError('Session expired. Please log in again.');
+        setError(t('Session expired. Please log in again.'));
       } else {
         setError(msg);
       }

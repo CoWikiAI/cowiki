@@ -7,6 +7,7 @@ import { Maximize2, PenTool, ZoomIn } from 'lucide-react';
 
 import { ObsidianReaderContext, withObsidianReader } from '@/components/ObsidianReader';
 import { C } from '@/lib/design';
+import { useI18n } from '@/lib/I18nContext';
 import { useAppTheme } from '@/lib/use-app-theme';
 import {
   DRAWING_COLORS,
@@ -198,7 +199,7 @@ function ImageElement({ element, file }: { element: ExcalidrawElement; file?: Ex
   );
 }
 
-function renderElement(element: ExcalidrawElement, scene: ExcalidrawScene): ReactNode {
+function renderElement(element: ExcalidrawElement, scene: ExcalidrawScene, frameLabel: string): ReactNode {
   const key = element.id;
   const { width, height } = element;
   switch (element.type) {
@@ -251,7 +252,7 @@ function renderElement(element: ExcalidrawElement, scene: ExcalidrawScene): Reac
       return (
         <>
           <rect width={width} height={height} rx={8} fill="none" stroke={DRAWING_COLORS.frame} strokeWidth={1} />
-          <text y={-8} fontSize={14} fill={DRAWING_COLORS.frameLabel} fontFamily="system-ui, sans-serif">{element.name || 'Frame'}</text>
+          <text y={-8} fontSize={14} fill={DRAWING_COLORS.frameLabel} fontFamily="system-ui, sans-serif">{element.name || frameLabel}</text>
         </>
       );
     default:
@@ -262,8 +263,10 @@ function renderElement(element: ExcalidrawElement, scene: ExcalidrawScene): Reac
 /** A read-only SVG rendering of an Excalidraw scene, hand-drawn like the original. */
 export function ExcalidrawDrawing({ scene, fit = true }: { scene: ExcalidrawScene; fit?: boolean }) {
   // Drawings follow the app theme the way Excalidraw's own dark mode does.
+  const { t } = useI18n();
   const appDark = useAppTheme() === 'dark';
   const bounds = useMemo(() => sceneBounds(scene.elements), [scene.elements]);
+  const frameLabel = t('Frame');
   const rendered = useMemo(() => scene.elements.map((element) => {
     const box = localBounds(element);
     const cx = (box.minX + box.maxX) / 2;
@@ -275,14 +278,14 @@ export function ExcalidrawDrawing({ scene, fit = true }: { scene: ExcalidrawScen
         opacity={(element.opacity ?? 100) / 100}
         transform={`translate(${element.x} ${element.y})${degrees ? ` rotate(${degrees} ${cx} ${cy})` : ''}`}
       >
-        {renderElement(element, scene)}
+        {renderElement(element, scene, frameLabel)}
       </g>
     );
-  }), [scene]);
+  }), [frameLabel, scene]);
   return (
     <svg
       role="img"
-      aria-label="Excalidraw drawing"
+      aria-label={t('Excalidraw drawing')}
       viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`}
       width={fit ? '100%' : bounds.width}
       height={fit ? undefined : bounds.height}
@@ -302,6 +305,7 @@ export function ExcalidrawDrawing({ scene, fit = true }: { scene: ExcalidrawScen
 
 /** Reader for an Excalidraw page: the user's notes, then the drawing. */
 export function ExcalidrawReader({ title, body }: { title: string; body: string }) {
+  const { t, tl } = useI18n();
   const page = useMemo(() => parseExcalidrawPage(body), [body]);
   const [fit, setFit] = useState(true);
   const empty = page.scene && page.scene.elements.length === 0;
@@ -312,13 +316,13 @@ export function ExcalidrawReader({ title, body }: { title: string; body: string 
           <PenTool size={18} color={C.accent} strokeWidth={1.8} />
           <h1 className="page-title page-title--compact" style={{ margin: 0 }}>{title}</h1>
           {page.scene && !empty && (
-            <button type="button" onClick={() => setFit((value) => !value)} style={toolButton} title={fit ? 'Show at actual size' : 'Fit to the window'}>
-              {fit ? <ZoomIn size={13} /> : <Maximize2 size={13} />} {fit ? 'Actual size' : 'Fit'}
+            <button type="button" onClick={() => setFit((value) => !value)} style={toolButton} title={fit ? t('Show at actual size') : t('Fit to the window')}>
+              {fit ? <ZoomIn size={13} /> : <Maximize2 size={13} />} {fit ? t('Actual size') : t('Fit')}
             </button>
           )}
         </div>
         <p style={{ margin: '0 0 16px', fontSize: 13, color: C.muted }}>
-          Excalidraw drawing · read-only here; edit it in Obsidian&apos;s Excalidraw plugin.
+          {t('Excalidraw drawing · read-only here; edit it in Obsidian\'s Excalidraw plugin.')}
         </p>
         {page.notes && (
           <div className="page-prose" style={{ marginBottom: 18 }}>
@@ -326,9 +330,9 @@ export function ExcalidrawReader({ title, body }: { title: string; body: string 
           </div>
         )}
         {page.error ? (
-          <div role="alert" style={notice}>Could not read this drawing: {page.error}</div>
+          <div role="alert" style={notice}>{t('Could not read this drawing: {error}', { error: tl(page.error) })}</div>
         ) : empty ? (
-          <div style={notice}>This drawing is empty.</div>
+          <div style={notice}>{t('This drawing is empty.')}</div>
         ) : page.scene ? (
           <div style={{ border: `1px solid ${C.line}`, borderRadius: 10, overflow: 'auto', background: page.scene.background }}>
             <ExcalidrawDrawing scene={page.scene} fit={fit} />
