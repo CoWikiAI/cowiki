@@ -44,7 +44,8 @@ pub fn open_with_protocol(
         | AgentKind::Hermes
         | AgentKind::Cursor
         | AgentKind::Kimi
-        | AgentKind::Deepseek => acp::open(config, resume, sink),
+        | AgentKind::Deepseek
+        | AgentKind::Workbuddy => acp::open(config, resume, sink),
     }
 }
 
@@ -92,6 +93,7 @@ pub fn not_installed_message(agent: AgentKind) -> String {
     match agent {
         AgentKind::Claude => "Claude Code is not installed or is not on PATH. Install Claude Code and sign in once, then check again.".to_string(),
         AgentKind::Deepseek => "DeepSeek Harness is not installed, or its `dsh` CLI is not on PATH. Install DeepSeek Harness (or add its runtime CLI folder to PATH), then check again.".to_string(),
+        AgentKind::Workbuddy => "WorkBuddy Code CLI is not installed or is not on PATH. Install it with `npm install -g @tencent-ai/codebuddy-code` (the WorkBuddy desktop app's bundled CLI is not used by CoWiki), then run `codebuddy` and use `/login` to sign in, then check again.".to_string(),
         other => format!("{} is not installed or is not on PATH", agent_display_name(other)),
     }
 }

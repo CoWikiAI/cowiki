@@ -349,8 +349,8 @@ pub(crate) fn probe_acp_rpc(
             };
         }
     };
-    let can_sign_in = acp::sign_in_method(&initialized).is_some();
-    let terminal_sign_in = acp::terminal_sign_in(agent, &initialized);
+    let can_sign_in = acp::sign_in_method(agent, &initialized).is_some();
+    let login_instruction = acp::login_instruction(agent, &initialized);
     let mut signed_out = agent == AgentKind::Grok && !grok_signed_in(environment);
     let mut models = acp::listed_models_for(agent, &initialized);
     let mut account = acp::account_label(&initialized);
@@ -392,10 +392,10 @@ pub(crate) fn probe_acp_rpc(
             NativeStatus::Available
         },
         account,
-        message: signed_out.then(|| match terminal_sign_in.filter(|_| !can_sign_in) {
-            Some(command) => format!(
-                "{name} is installed but not signed in. Run `{command}` in a terminal, then check again."
-            ),
+        message: signed_out.then(|| match login_instruction.filter(|_| !can_sign_in) {
+            Some(instruction) => {
+                format!("{name} is installed but not signed in. {instruction}, then check again.")
+            }
             None => format!("{name} is installed but not signed in"),
         }),
         can_sign_in,
@@ -919,7 +919,7 @@ impl AgentAuth {
                             return Err(format!("{name} did not answer: {error}"));
                         }
                     };
-                let method_id = acp::sign_in_method(&initialized).map(ToOwned::to_owned);
+                let method_id = acp::sign_in_method(agent, &initialized).map(ToOwned::to_owned);
                 let Some(method_id) = method_id else {
                     let _ = rpc.shutdown(Duration::from_millis(500));
                     return Err(format!("{name} does not offer a sign-in method over ACP"));
