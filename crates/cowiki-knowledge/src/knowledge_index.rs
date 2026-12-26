@@ -9,7 +9,7 @@ use crate::okf;
 use crate::scorer::{CandidatePassage, EvidenceScorer, ScoringContext};
 use percent_encoding::percent_decode_str;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -1040,11 +1040,7 @@ pub fn search(
         return Ok(Vec::new());
     }
 
-    let page_gov = if raw_rows.iter().any(|row| row.redirect_to.is_some()) {
-        load_page_governance(connection, space_id)?
-    } else {
-        HashMap::new()
-    };
+    let mut page_gov = PageGovernance::new(connection, space_id, true);
     let today = okf::utc_today_iso();
     let mut best_by_path: HashMap<String, (f64, SearchHit)> = HashMap::new();
 
@@ -1078,8 +1074,8 @@ pub fn search(
         };
 
         if row.redirect_to.is_some() {
-            if let Some(target_path) = resolve_redirect_chain(&row.path, &page_gov, 4) {
-                if let Some(target_gov) = page_gov.get(&target_path) {
+            if let Some(target_path) = page_gov.resolve_redirect_chain(&row.path, 4)? {
+                if let Some(target_gov) = page_gov.get(&target_path)? {
                     if !target_gov.status.eq_ignore_ascii_case("retired") {
                         let (t_mult, _) = okf_governance_multiplier(
                             &target_gov.status,
@@ -1201,62 +1197,75 @@ struct PageGovernanceInfo {
     redirect_to: Option<String>,
 }
 
-fn load_page_governance(
-    connection: &Connection,
-    space_id: &str,
-) -> Result<HashMap<String, PageGovernanceInfo>, String> {
-    let mut statement = connection
-        .prepare(
-            "SELECT path, title, body, status, trust_tier, verified, stale_after, redirect_to
-             FROM indexed_pages WHERE space_id = ?1",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = statement
-        .query_map([space_id], |row| {
-            let body: String = row.get(2)?;
-            Ok((
-                row.get::<_, String>(0)?,
-                PageGovernanceInfo {
-                    title: row.get(1)?,
-                    snippet: first_content_line(&body),
-                    status: row.get(3)?,
-                    trust_tier: row.get(4)?,
-                    verified: row.get::<_, i64>(5)? != 0,
-                    stale_after: row.get(6)?,
-                    redirect_to: row.get(7)?,
-                },
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-    rows.collect::<Result<HashMap<_, _>, _>>()
-        .map_err(|e| e.to_string())
+// Only redirect chains and graph neighbors need page-level metadata. Cache
+// hits and missing targets for this search only, so later edits are visible.
+struct PageGovernance<'a> {
+    connection: &'a Connection,
+    space_id: &'a str,
+    include_snippets: bool,
+    cache: HashMap<String, Option<PageGovernanceInfo>>,
 }
 
-fn resolve_redirect_chain(
-    start_path: &str,
-    pages: &HashMap<String, PageGovernanceInfo>,
-    max_depth: usize,
-) -> Option<String> {
-    let mut current = start_path;
-    let mut visited: HashSet<&str> = HashSet::new();
-    visited.insert(current);
-    for _ in 0..max_depth {
-        let Some(next) = pages
-            .get(current)
-            .and_then(|info| info.redirect_to.as_deref())
-            .filter(|value| !value.is_empty())
-        else {
-            break;
-        };
-        if !visited.insert(next) {
-            return None;
+impl<'a> PageGovernance<'a> {
+    fn new(connection: &'a Connection, space_id: &'a str, include_snippets: bool) -> Self {
+        Self {
+            connection,
+            space_id,
+            include_snippets,
+            cache: HashMap::new(),
         }
-        current = next;
     }
-    if current != start_path {
-        Some(current.to_string())
-    } else {
-        None
+
+    fn get(&mut self, path: &str) -> Result<Option<&PageGovernanceInfo>, String> {
+        if !self.cache.contains_key(path) {
+            let info = self
+                .connection
+                .prepare_cached(
+                    "SELECT title, status, trust_tier, verified, stale_after, redirect_to,
+                            CASE WHEN ?3 THEN body END
+                     FROM indexed_pages WHERE space_id = ?1 AND path = ?2",
+                )
+                .map_err(|e| e.to_string())?
+                .query_row(params![self.space_id, path, self.include_snippets], |row| {
+                    let body: Option<String> = row.get(6)?;
+                    Ok(PageGovernanceInfo {
+                        title: row.get(0)?,
+                        status: row.get(1)?,
+                        trust_tier: row.get(2)?,
+                        verified: row.get::<_, i64>(3)? != 0,
+                        stale_after: row.get(4)?,
+                        redirect_to: row.get(5)?,
+                        snippet: body.as_deref().map(first_content_line).unwrap_or_default(),
+                    })
+                })
+                .optional()
+                .map_err(|e| e.to_string())?;
+            self.cache.insert(path.to_owned(), info);
+        }
+        Ok(self.cache.get(path).and_then(Option::as_ref))
+    }
+
+    fn resolve_redirect_chain(
+        &mut self,
+        start_path: &str,
+        max_depth: usize,
+    ) -> Result<Option<String>, String> {
+        let mut chain: Vec<String> = Vec::new();
+        for _ in 0..max_depth {
+            let current = chain.last().map(String::as_str).unwrap_or(start_path);
+            let Some(next) = self
+                .get(current)?
+                .and_then(|info| info.redirect_to.as_deref())
+                .filter(|value| !value.is_empty())
+            else {
+                break;
+            };
+            if next == start_path || chain.iter().any(|path| path == next) {
+                return Ok(None);
+            }
+            chain.push(next.to_owned());
+        }
+        Ok(chain.pop())
     }
 }
 
@@ -1368,7 +1377,7 @@ pub fn hybrid_search_with_scorer(
         });
     }
 
-    let page_gov = load_page_governance(connection, space_id)?;
+    let mut page_gov = PageGovernance::new(connection, space_id, false);
     let query_terms = extract_query_terms(query);
     let query_lower = query.trim().to_lowercase();
 
@@ -1539,9 +1548,9 @@ pub fn hybrid_search_with_scorer(
         }
 
         if use_governance && follow_redirects && unit.redirect_to.is_some() {
-            if let Some(target_page) = resolve_redirect_chain(&unit.page_path, &page_gov, 4) {
+            if let Some(target_page) = page_gov.resolve_redirect_chain(&unit.page_path, 4)? {
                 let target_retired = page_gov
-                    .get(&target_page)
+                    .get(&target_page)?
                     .is_some_and(|info| info.status.eq_ignore_ascii_case("retired"));
                 if target_retired && exclude_retired {
                     filtered_retired_count += 1;
@@ -1719,7 +1728,7 @@ pub fn hybrid_search_with_scorer(
                     let mut target_page = raw_target.clone();
                     let mut redir_origin: Option<String> = None;
                     if use_governance && follow_redirects {
-                        if let Some(resolved) = resolve_redirect_chain(&target_page, &page_gov, 4) {
+                        if let Some(resolved) = page_gov.resolve_redirect_chain(&target_page, 4)? {
                             let pair = (target_page.clone(), resolved.clone());
                             if seen_redirect_pairs.insert(pair) {
                                 followed_redirects.push(FollowedRedirect {
@@ -1734,7 +1743,7 @@ pub fn hybrid_search_with_scorer(
                     if use_governance
                         && exclude_retired
                         && page_gov
-                            .get(&target_page)
+                            .get(&target_page)?
                             .is_some_and(|info| info.status.eq_ignore_ascii_case("retired"))
                     {
                         filtered_retired_count += 1;
@@ -3836,6 +3845,56 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         initialize(&mut conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn governance_lookup_only_loads_visited_pages_and_stops_at_cycles() {
+        let db = open_memory_db();
+        db.execute_batch(
+            "INSERT INTO indexed_pages (space_id, path, title, body, redirect_to) VALUES
+             ('s', 'a.md', 'A', 'A body', 'b.md'),
+             ('s', 'b.md', 'B', 'B body', 'c.md'),
+             ('s', 'c.md', 'C', 'C body', 'b.md'),
+             ('s', 'other.md', 'Other', 'Unrelated', NULL);",
+        )
+        .unwrap();
+        let mut pages = PageGovernance::new(&db, "s", false);
+        let target = pages.resolve_redirect_chain("a.md", 2).unwrap();
+        assert_eq!(target.as_deref(), Some("c.md"));
+        assert_eq!(pages.cache.len(), 2);
+        assert!(pages.get("a.md").unwrap().unwrap().snippet.is_empty());
+        assert_eq!(pages.resolve_redirect_chain("a.md", 4).unwrap(), None);
+        assert_eq!(pages.cache.len(), 3);
+    }
+
+    #[test]
+    fn redirect_targets_are_scoped_to_the_current_space_and_query() {
+        let db = open_memory_db();
+        db.execute_batch(
+            "INSERT INTO indexed_pages (space_id, path, title, body, redirect_to) VALUES
+             ('s', 'alias.md', 'Zephyrite', 'Alias', 'hop.md'),
+             ('s', 'hop.md', 'Hop', 'Moved', 'target.md'),
+             ('other', 'target.md', 'Wrong space', 'Unrelated', NULL);",
+        )
+        .unwrap();
+
+        let search_alias = || search(&db, "s", "Zephyrite", 10).unwrap();
+        assert_eq!(search_alias()[0].path, "alias.md");
+        db.execute_batch(
+            "INSERT INTO indexed_pages (space_id, path, title, body)
+             VALUES ('s', 'target.md', 'Target', '# Current target');",
+        )
+        .unwrap();
+        let hits = search_alias();
+        assert_eq!(hits[0].path, "target.md");
+        assert_eq!(hits[0].snippet, "Current target");
+
+        db.execute_batch(
+            "UPDATE indexed_pages SET status = 'retired'
+             WHERE space_id = 's' AND path = 'target.md';",
+        )
+        .unwrap();
+        assert!(search_alias().is_empty());
     }
 
     #[test]
