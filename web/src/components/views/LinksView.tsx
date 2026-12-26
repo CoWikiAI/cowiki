@@ -17,7 +17,7 @@ interface LinksViewProps {
 }
 
 export function LinksView({ workspaceSlug, onOpenPage }: LinksViewProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [links, setLinks] = useState<BrokenLink[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -42,7 +42,7 @@ export function LinksView({ workspaceSlug, onOpenPage }: LinksViewProps) {
       setError('');
     } catch (caught) {
       if (requestEpoch.current !== epoch) return;
-      setError(caught instanceof Error ? caught.message : 'Could not inspect links');
+      setError(caught instanceof Error ? caught.message : t('Could not inspect links'));
     } finally {
       if (readingSlug.current === workspaceSlug) readingSlug.current = null;
       if (requestEpoch.current === epoch) {
@@ -50,7 +50,7 @@ export function LinksView({ workspaceSlug, onOpenPage }: LinksViewProps) {
         setRefreshing(false);
       }
     }
-  }, [workspaceSlug]);
+  }, [t, workspaceSlug]);
 
   useEffect(() => {
     const initialRead = window.setTimeout(() => { void refresh(); }, 0);
@@ -91,7 +91,7 @@ export function LinksView({ workspaceSlug, onOpenPage }: LinksViewProps) {
         <ViewEmpty><CircleCheck size={15} className="text-green" aria-hidden /> {t('No broken links.')}</ViewEmpty>
       ) : (
         <div aria-live="polite">
-          <ViewSectionHeading meta={brokenLinkSummary(links.length)}>{t('Needs attention')}</ViewSectionHeading>
+          <ViewSectionHeading meta={brokenLinkSummary(links.length, locale)}>{t('Needs attention')}</ViewSectionHeading>
           <ol className="view-list">
             {groups.map((group) => (
               <li key={group.sourcePath} className="pb-1.5">
@@ -102,7 +102,7 @@ export function LinksView({ workspaceSlug, onOpenPage }: LinksViewProps) {
                     <span className="view-row-detail">{group.sourcePath}</span>
                   </span>
                 </button>
-                <ul aria-label={`Missing pages linked from ${group.sourceTitle || group.sourcePath}`} className="m-0 grid list-none gap-0.5 p-0 pl-[34px]">
+                <ul aria-label={t('Missing pages linked from {title}', { title: group.sourceTitle || group.sourcePath })} className="m-0 grid list-none gap-0.5 p-0 pl-[34px]">
                   {group.targets.map((target) => (
                     <li key={target} className="flex min-w-0 items-center gap-2 text-small text-text-secondary">
                       <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-red" />

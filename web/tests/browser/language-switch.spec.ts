@@ -116,6 +116,10 @@ test('Settings switches instantly between English and Simplified Chinese and per
   await page.getByRole('button', { name: '日记', exact: true }).click();
   await expect(page.locator('.journal-day-title').first()).toHaveText(/^\d{4}年\d{1,2}月\d{1,2}日$/);
 
+  await page.getByRole('button', { name: '任务', exact: true }).click();
+  await page.getByRole('tab', { name: /本周/ }).click();
+  await expect(page.getByText(/第 \d+ 周/)).toBeVisible();
+
   // Persists across reload.
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
@@ -130,4 +134,30 @@ test('Settings switches instantly between English and Simplified Chinese and per
   await expect(page.getByRole('heading', { name: 'Language' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Home', exact: true })).toBeVisible();
+});
+
+test('the Cloud account menu groups account, language and sign out with single separators', async ({ page }) => {
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (!url.pathname.startsWith('/api/')) return route.continue();
+    return route.fulfill({ json: url.pathname.endsWith('/unread-count') ? { count: 0 } : [] });
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem('cowiki_api_key', 'fixture-key');
+    localStorage.setItem('cowiki_user', JSON.stringify({
+      id: '22222222-2222-4222-8222-222222222222', name: 'Ada', mode: 'remote',
+    }));
+  });
+  await page.goto(origin + '/cloud');
+
+  await page.getByRole('button', { name: 'Account: Ada' }).click();
+  const menu = page.getByRole('menu');
+  await expect(menu).toBeVisible();
+  expect(await menu.evaluate((element) => [...element.children].map((child) => (
+    child.getAttribute('role') === 'separator' ? '---' : child.textContent?.trim()
+  )))).toEqual(['Ada', '---', 'English ✓', '中文', '---', 'Sign out']);
+
+  await menu.getByRole('menuitem', { name: '中文' }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
 });

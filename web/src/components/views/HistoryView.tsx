@@ -24,7 +24,7 @@ interface HistoryViewProps {
 }
 
 export function HistoryView({ workspaceSlug, local }: HistoryViewProps) {
-  const { t, intl } = useI18n();
+  const { t, intl, locale } = useI18n();
   const [spaceHistory, setSpaceHistory] = useState<SpaceHistory | null>(null);
   const [loading, setLoading] = useState(local);
   const [creating, setCreating] = useState(false);
@@ -40,11 +40,11 @@ export function HistoryView({ workspaceSlug, local }: HistoryViewProps) {
     try {
       setSpaceHistory(await getSpaceHistory(workspaceSlug));
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not load Space history');
+      setError(caught instanceof Error ? caught.message : t('Could not load Space history'));
     } finally {
       setLoading(false);
     }
-  }, [local, workspaceSlug]);
+  }, [local, t, workspaceSlug]);
 
   useEffect(() => {
     const task = window.setTimeout(() => { void refresh(); }, 0);
@@ -56,11 +56,11 @@ export function HistoryView({ workspaceSlug, local }: HistoryViewProps) {
     setError('');
     setNotice('');
     try {
-      await createLocalCheckpoint(workspaceSlug, defaultCheckpointName());
+      await createLocalCheckpoint(workspaceSlug, defaultCheckpointName(new Date(), locale));
       setSpaceHistory(await getSpaceHistory(workspaceSlug));
       setNotice(t('Snapshot saved.'));
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not save snapshot');
+      setError(caught instanceof Error ? caught.message : t('Could not save snapshot'));
     } finally {
       setCreating(false);
     }
@@ -126,7 +126,7 @@ export function HistoryView({ workspaceSlug, local }: HistoryViewProps) {
                   return (
                     <li key={checkpoint.id}>
                       <span aria-hidden className={cn('history-dot', named && 'is-named')} />
-                      <span className={cn('view-row-title', named ? 'text-text' : 'text-text-secondary')}>{named ? checkpoint.name : t('Auto checkpoint')}</span>
+                      <span className={cn('view-row-title', named ? 'text-text' : 'text-text-secondary')}>{checkpoint.name === AUTO_CHECKPOINT_LABEL ? t('Auto checkpoint') : checkpoint.name === 'Checkpoint on quit' ? t('Checkpoint on quit') : checkpoint.name}</span>
                       <time
                         dateTime={created.toISOString()}
                         title={created.toLocaleString(intl, { dateStyle: 'full', timeStyle: 'short' })}

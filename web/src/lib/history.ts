@@ -1,12 +1,15 @@
+import { translate, type Locale } from './i18n.ts';
+
 function twoDigits(value: number): string {
   return String(value).padStart(2, '0');
 }
 
-export function defaultCheckpointName(now = new Date()): string {
-  return [
-    `Checkpoint ${now.getFullYear()}-${twoDigits(now.getMonth() + 1)}-${twoDigits(now.getDate())}`,
+export function defaultCheckpointName(now = new Date(), locale: Locale = 'en'): string {
+  const stamp = [
+    `${now.getFullYear()}-${twoDigits(now.getMonth() + 1)}-${twoDigits(now.getDate())}`,
     `${twoDigits(now.getHours())}:${twoDigits(now.getMinutes())}`,
   ].join(' ');
+  return translate(locale, 'Checkpoint {stamp}', { stamp });
 }
 
 /** What the Draft holds, said after its name in History: "3 files changed". */

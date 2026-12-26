@@ -10,6 +10,7 @@ import {
 } from '../auth-flow';
 import { startDesktopGithubOAuth } from '../desktop-auth';
 import { useI18n } from '../lib/I18nContext';
+import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { apiBase, isDesktopClient } from '../runtime';
 import './LoginPage.css';
 
@@ -65,10 +66,13 @@ export function LoginPage() {
 
   return (
     <main className="login-page" data-tauri-drag-region="deep">
-      <section className="login-column" aria-label="CoWiki sign in">
+      <section className="login-column" aria-label={t('CoWiki sign in')}>
         <img className="cowiki-logo login-logo" src="/cowiki-logo.svg" alt="" width={40} height={40} />
         <h1>{t('Connect what people and AI agents know.')}</h1>
         <p className="login-tagline">{t('CoWiki · a collaborative LLM wiki')}</p>
+        <div className="login-language">
+          <LanguageSwitcher />
+        </div>
 
         <div className="login-actions">
           <a

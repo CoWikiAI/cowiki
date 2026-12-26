@@ -3,6 +3,7 @@ import { Code2, Eye } from 'lucide-react';
 import type { Components } from 'react-markdown';
 import { C, fonts } from '../lib/design';
 import { isHtmlCodeLanguage } from '../lib/html-view';
+import { useI18n } from '../lib/I18nContext';
 import { HtmlPreview } from './HtmlPreview';
 import { HighlightedCode } from './HighlightedCode';
 
@@ -15,6 +16,7 @@ type PreProps = ComponentPropsWithoutRef<'pre'> & {
 };
 
 export function HtmlView({ source }: { source: string }) {
+  const { t } = useI18n();
   const [mode, setMode] = useState<'preview' | 'source'>('preview');
   return (
     <section style={{
@@ -26,17 +28,17 @@ export function HtmlView({ source }: { source: string }) {
         padding: '0 10px 0 14px', borderBottom: `1px solid ${C.lineSoft}`,
       }}>
         <span style={{ marginRight: 'auto', fontSize: 12, fontWeight: 650, color: C.muted }}>
-          HTML View
+          {t('HTML View')}
         </span>
         <ModeButton active={mode === 'preview'} onClick={() => setMode('preview')}>
-          <Eye size={13} /> Preview
+          <Eye size={13} /> {t('Preview')}
         </ModeButton>
         <ModeButton active={mode === 'source'} onClick={() => setMode('source')}>
-          <Code2 size={13} /> Source
+          <Code2 size={13} /> {t('Source')}
         </ModeButton>
       </div>
       {mode === 'preview' ? (
-        <HtmlPreview title="Sandboxed HTML preview" source={source} height={440} />
+        <HtmlPreview title={t('Sandboxed HTML preview')} source={source} height={440} />
       ) : (
         <pre style={{
           maxHeight: 440, margin: 0, padding: 18, overflow: 'auto',

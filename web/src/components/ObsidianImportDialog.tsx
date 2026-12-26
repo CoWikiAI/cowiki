@@ -92,7 +92,7 @@ export function ObsidianImportDialog({ open, existingSlugs, onClose, onImported 
         sourcePath: report.vaultPath,
         destinationPath: destination,
         spaceConfig: importSpaceConfig(plan, report),
-        reportMarkdown: importReportMarkdown(report, plan, new Date(), destination),
+        reportMarkdown: importReportMarkdown(report, plan, new Date(), destination, t),
       });
       reset();
       await onImported(space);

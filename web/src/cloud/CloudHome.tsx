@@ -14,6 +14,7 @@ import {
 } from '../components/ui/select';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { spaceMonogramColor } from '../lib/design';
+import { useI18n } from '../lib/I18nContext';
 import {
   CloudApiError,
   type CloudClient,
@@ -35,6 +36,7 @@ interface CloudHomeProps {
 type HomePanel = 'create' | null;
 
 export function CloudHome({ client, session, onSignOut }: CloudHomeProps) {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
   const [spaces, setSpaces] = useState<CloudSpace[]>([]);
@@ -58,12 +60,12 @@ export function CloudHome({ client, session, onSignOut }: CloudHomeProps) {
       .then((value) => { if (active) setSpaces(value); })
       .catch((cause) => {
         if (active) {
-          setError(cause instanceof Error ? cause.message : 'Could not load Cloud Spaces.');
+          setError(cause instanceof Error ? cause.message : t('Could not load Cloud Spaces.'));
         }
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [client]);
+  }, [client, t]);
 
   useEffect(() => {
     if (panel !== 'create') return undefined;
@@ -74,12 +76,12 @@ export function CloudHome({ client, session, onSignOut }: CloudHomeProps) {
       .then((value) => { if (active) setCapability(value); })
       .catch((cause) => {
         if (active) {
-          setError(cause instanceof Error ? cause.message : 'Could not check Space creation access.');
+          setError(cause instanceof Error ? cause.message : t('Could not check Space creation access.'));
         }
       })
       .finally(() => { if (active) setCapabilityLoading(false); });
     return () => { active = false; };
-  }, [client, panel]);
+  }, [client, panel, t]);
 
   const openCreatePanel = () => {
     setError('');
@@ -106,7 +108,7 @@ export function CloudHome({ client, session, onSignOut }: CloudHomeProps) {
           // Keep the authoritative creation error when refreshing capability also fails.
         }
       }
-      setError(cause instanceof Error ? cause.message : 'Could not create this shared Space.');
+      setError(cause instanceof Error ? cause.message : t('Could not create this shared Space.'));
     } finally {
       setCreating(false);
     }
@@ -121,7 +123,7 @@ export function CloudHome({ client, session, onSignOut }: CloudHomeProps) {
       setCapability(unlocked);
       setInviteCode('');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not redeem this invite code.');
+      setError(cause instanceof Error ? cause.message : t('Could not redeem this invite code.'));
     } finally {
       setRedeeming(false);
     }
@@ -165,30 +167,29 @@ export function CloudHome({ client, session, onSignOut }: CloudHomeProps) {
                   <div className="mb-6 flex items-start justify-between gap-4">
                     <div>
                       <h1 id="create-space-title" className="view-title">
-                        New shared Space
+                        {t('New shared Space')}
                       </h1>
                       <p className="mt-1.5 text-sm text-text-tertiary">
-                        Connect a local repository after the Space is created.
+                        {t('Connect a local repository after the Space is created.')}
                       </p>
                     </div>
                     <button className="text-xs text-text-tertiary hover:text-text" type="button" onClick={closePanel}>
-                      Cancel
+                      {t('Cancel')}
                     </button>
                   </div>
                   {capabilityLoading || !capability ? (
                     <div
-                      aria-label="Checking Space creation access"
+                      aria-label={t('Checking Space creation access')}
                       className="h-24 animate-pulse rounded-lg bg-secondary"
                     />
                   ) : spaceCreationPanelMode(capability) === 'invite' ? (
                     <div>
                       <p className="mb-4 text-sm leading-6 text-text-secondary">
-                        Your GitHub account can join existing shared Spaces. Enter a one-time
-                        invite code to unlock creation for this account.
+                        {t('Your GitHub account can join existing shared Spaces. Enter a one-time invite code to unlock creation for this account.')}
                       </p>
                       <form className="space-y-3" onSubmit={(event) => void redeemInvite(event)}>
                         <Input
-                          aria-label="Space creation invite code"
+                          aria-label={t('Space creation invite code')}
                           autoComplete="off"
                           placeholder="cw_space_…"
                           value={inviteCode}
@@ -199,27 +200,27 @@ export function CloudHome({ client, session, onSignOut }: CloudHomeProps) {
                           type="submit"
                           disabled={redeeming || !inviteCode.trim()}
                         >
-                          {redeeming ? 'Unlocking…' : 'Unlock Space creation'}
+                          {redeeming ? t('Unlocking…') : t('Unlock Space creation')}
                         </Button>
                       </form>
                     </div>
                   ) : spaceCreationPanelMode(capability) === 'limit' ? (
                     <div className="rounded-lg bg-secondary px-4 py-5 text-sm leading-6 text-text-secondary">
                       <p className="font-medium text-text">
-                        You have created {capability.createdCount} of {capability.limit} shared Spaces.
+                        {t('You have created {created} of {limit} shared Spaces.', { created: capability.createdCount, limit: capability.limit })}
                       </p>
                       <p className="mt-1.5">
-                        Your creation limit has been reached. You can still join existing shared Spaces.
+                        {t('Your creation limit has been reached. You can still join existing shared Spaces.')}
                       </p>
                     </div>
                   ) : (
                     <form className="space-y-3" onSubmit={(event) => void createSharedSpace(event)}>
                       <p className="text-xs text-text-tertiary">
-                        {capability.createdCount} of {capability.limit} shared Spaces created
+                        {t('{created} of {limit} shared Spaces created', { created: capability.createdCount, limit: capability.limit })}
                       </p>
                       <Input
-                        aria-label="Shared Space name"
-                        placeholder="Space name"
+                        aria-label={t('Shared Space name')}
+                        placeholder={t('Space name')}
                         value={name}
                         onChange={(event) => changeName(event.target.value)}
                       />
@@ -227,16 +228,16 @@ export function CloudHome({ client, session, onSignOut }: CloudHomeProps) {
                         value={visibility}
                         onValueChange={(value) => setVisibility(value as CloudVisibility)}
                       >
-                        <SelectTrigger aria-label="Space visibility" className="w-full">
+                        <SelectTrigger aria-label={t('Space visibility')} className="w-full">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="private">Private — members only</SelectItem>
-                          <SelectItem value="public">Public — anyone can read merged pages</SelectItem>
+                          <SelectItem value="private">{t('Private — members only')}</SelectItem>
+                          <SelectItem value="public">{t('Public — anyone can read merged pages')}</SelectItem>
                         </SelectContent>
                       </Select>
                       <Input
-                        aria-label="Shared Space slug"
+                        aria-label={t('Shared Space slug')}
                         placeholder="space-name"
                         value={slug}
                         onChange={(event) => {
@@ -245,27 +246,27 @@ export function CloudHome({ client, session, onSignOut }: CloudHomeProps) {
                         }}
                       />
                       <Button className="w-full" type="submit" disabled={creating || !name.trim() || !slug.trim()}>
-                        {creating ? 'Creating…' : 'Create Space'}
+                        {creating ? t('Creating…') : t('Create Space')}
                       </Button>
                     </form>
                   )}
                 </section>
               ) : loading ? (
-                <div className="mx-auto size-6 animate-pulse rounded-md bg-secondary" aria-label="Loading Spaces" />
+                <div className="mx-auto size-6 animate-pulse rounded-md bg-secondary" aria-label={t('Loading Spaces')} />
               ) : spaces.length === 0 ? (
                 <section className="text-center">
                   <div className="mx-auto mb-5 grid size-11 place-items-center rounded-xl bg-accent-soft text-accent">
                     <Link2 size={19} />
                   </div>
-                  <h1 className="view-title">Join a Space</h1>
+                  <h1 className="view-title">{t('Join a Space')}</h1>
                   <p className="mx-auto mt-2 max-w-xs text-sm leading-6 text-text-tertiary">
-                    Open an invitation link from a Space owner or manager.
+                    {t('Open an invitation link from a Space owner or manager.')}
                   </p>
                 </section>
               ) : (
                 <section className="text-center">
-                  <h1 className="view-title">Select a Space</h1>
-                  <p className="mt-2 text-sm text-text-tertiary">Choose one from the rail.</p>
+                  <h1 className="view-title">{t('Select a Space')}</h1>
+                  <p className="mt-2 text-sm text-text-tertiary">{t('Choose one from the rail.')}</p>
                 </section>
               )}
             </div>
@@ -288,8 +289,9 @@ export function SpaceMonogram({ name }: { name: string }) {
 }
 
 export function CloudNotice({ children, tone = 'neutral' }: { children: React.ReactNode; tone?: 'neutral' | 'error' | 'success' }) {
+  const { t } = useI18n();
   if (tone === 'error') {
-    return <InlineFeedback className="mb-5" title="Cloud action failed" description={children} />;
+    return <InlineFeedback className="mb-5" title={t('Cloud action failed')} description={children} />;
   }
   const styles = tone === 'success'
     ? 'border-green/20 bg-green-soft text-green'

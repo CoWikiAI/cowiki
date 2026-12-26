@@ -30,7 +30,7 @@ export function CloudNotificationsPage({
   onUnreadChange?: (count: number) => void;
   onOpenNotification?: (notification: CloudNotification) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const navigate = useNavigate();
   const [spaces, setSpaces] = useState<CloudSpace[]>([]);
   const [notifications, setNotifications] = useState<CloudNotification[] | null>(null);
@@ -155,9 +155,9 @@ export function CloudNotificationsPage({
                         {summaryOf(notification)}
                       </span>
                       <span className="mt-1 block truncate text-small text-text-secondary">{notification.commentBody}</span>
-                      <span className="mt-1 block text-meta text-text-tertiary">{notification.pagePath} · {timeAgo(notification.createdAt)}</span>
+                      <span className="mt-1 block text-meta text-text-tertiary">{notification.pagePath} · {timeAgo(notification.createdAt, locale)}</span>
                     </span>
-                    {!notification.read && <span className="mt-2 size-2 rounded-full bg-accent" aria-label="Unread" />}
+                    {!notification.read && <span className="mt-2 size-2 rounded-full bg-accent" aria-label={t('Unread')} />}
                   </button>
                 ))}
               </div>

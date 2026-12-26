@@ -1,4 +1,4 @@
-import { Plus, Settings, Compass, LogOut, Bell, Cloud } from 'lucide-react';
+import { Plus, Settings, Compass, LogOut, Bell, Cloud, Languages } from 'lucide-react';
 import {
   Tooltip, TooltipContent, TooltipTrigger,
 } from '@/components/ui/tooltip';
@@ -7,6 +7,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { C, colorForSpaceId } from '@/lib/design';
 import { useI18n } from '@/lib/I18nContext';
+import { LOCALE_CHOICES } from '@/lib/i18n';
 import { spaceAvatarGlyph } from '@/lib/space-avatar';
 
 export interface SpaceRailItem {
@@ -64,7 +65,7 @@ export function SpaceRail<T extends SpaceRailItem>({
 }: SpaceRailProps<T>) {
   // macOS 26 draws 14pt traffic lights at x 9–69. The desktop rail (its 1px
   // border included) leaves 9px on both sides and centres them over the logo.
-  const { t, tl } = useI18n();
+  const { t, tl, locale, setLocale } = useI18n();
   const width = titlebarInset ? 79 : 68;
   const resolvedCreateLabel = tl(createLabel);
   const resolvedDiscoverLabel = tl(discoverLabel);
@@ -175,16 +176,17 @@ export function SpaceRail<T extends SpaceRailItem>({
           ) : (
             <>
               <div className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground">
-                <span
-                  aria-hidden
-                  style={{ width: 8, height: 8, borderRadius: '50%', background: C.amber, boxShadow: `0 0 0 3px ${C.amberSoft}` }}
-                />
+                <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
+                  <span
+                    style={{ width: 8, height: 8, borderRadius: '50%', background: C.amber, boxShadow: `0 0 0 3px ${C.amberSoft}` }}
+                  />
+                </span>
                 {t('Not signed in')}
               </div>
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={onConnectCloud}
-                className="rounded-lg px-2.5 py-2 font-semibold focus:bg-accent-soft"
+                className="rounded-lg px-2 py-2 font-semibold focus:bg-accent-soft"
                 style={{ color: C.accent }}
               >
                 <Cloud size={16} />
@@ -197,19 +199,30 @@ export function SpaceRail<T extends SpaceRailItem>({
               a connected Cloud account. */}
           {showSettings && (
             <DropdownMenuItem onClick={onSettings}>
-              <Settings size={14} className="mr-2" /> {t('Settings')}
+              <Settings size={16} /> {t('Settings')}
             </DropdownMenuItem>
+          )}
+          {!showSettings && (
+            <>
+              {/* The account name above already ends with a separator. */}
+              {!showCloudActions && <DropdownMenuSeparator />}
+              {LOCALE_CHOICES.map(([value, label]) => (
+                <DropdownMenuItem key={value} onClick={() => setLocale(value)}>
+                  <Languages size={16} /> {label}{locale === value ? ' ✓' : ''}
+                </DropdownMenuItem>
+              ))}
+            </>
           )}
           {showCloudActions && (
             <>
               {showDiscover && (
                 <DropdownMenuItem onClick={onDiscover}>
-                  <Compass size={14} className="mr-2" /> {resolvedDiscoverLabel}
+                  <Compass size={16} /> {resolvedDiscoverLabel}
                 </DropdownMenuItem>
               )}
-              {(showSettings || showDiscover) && <DropdownMenuSeparator />}
+              <DropdownMenuSeparator />
               <DropdownMenuItem onClick={onLogout}>
-                <LogOut size={14} className="mr-2" /> {t('Sign out')}
+                <LogOut size={16} /> {t('Sign out')}
               </DropdownMenuItem>
             </>
           )}

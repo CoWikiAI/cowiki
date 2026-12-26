@@ -13,6 +13,7 @@ import { SpacePanel, type NavTab } from '../components/layout/SpacePanel';
 import { SpaceRail } from '../components/layout/SpaceRail';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { conceptIdFromPath } from '../lib/okf-pages';
+import { useI18n } from '../lib/I18nContext';
 import {
   CloudApiError,
   type CloudClient,
@@ -38,6 +39,7 @@ interface CloudSpaceViewProps {
 const EMPTY_MAIN: CloudTree = { ref: 'main', oid: '', entries: [] };
 
 export function CloudSpaceView({ client, session, route, onSignOut }: CloudSpaceViewProps) {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const [spaces, setSpaces] = useState<CloudSpace[]>([]);
   const [loadedSpace, setLoadedSpace] = useState<SpaceScopedResource<CloudSpace> | null>(null);
@@ -54,7 +56,7 @@ export function CloudSpaceView({ client, session, route, onSignOut }: CloudSpace
   const unpublished = routeScopedValue(route.spaceId, unpublishedState) ?? false;
   const pages = useMemo(() => cloudTreePages(tree), [tree]);
   const workspace = useMemo(() => space ? cloudWorkspace(space) : null, [space]);
-  const headerLabel = cloudHeaderLabel(route);
+  const headerLabel = cloudHeaderLabel(route, t);
 
   useEffect(() => {
     let active = true;
@@ -68,12 +70,12 @@ export function CloudSpaceView({ client, session, route, onSignOut }: CloudSpace
         if (active) {
           setSpaceErrorState({
             spaceId: route.spaceId,
-            value: cause instanceof Error ? cause.message : 'Could not load this Cloud Space.',
+            value: cause instanceof Error ? cause.message : t('Could not load this Cloud Space.'),
           });
         }
       });
     return () => { active = false; };
-  }, [client, route.spaceId]);
+  }, [client, route.spaceId, t]);
 
   useEffect(() => {
     let active = true;
@@ -94,11 +96,11 @@ export function CloudSpaceView({ client, session, route, onSignOut }: CloudSpace
         }
         setTreeErrorState({
           spaceId: route.spaceId,
-          value: cause instanceof Error ? cause.message : 'Could not load Cloud main.',
+          value: cause instanceof Error ? cause.message : t('Could not load Cloud main.'),
         });
       });
     return () => { active = false; };
-  }, [client, route.spaceId]);
+  }, [client, route.spaceId, t]);
 
   useEffect(() => {
     let active = true;
@@ -173,8 +175,8 @@ export function CloudSpaceView({ client, session, route, onSignOut }: CloudSpace
           {panelCollapsed && (
             <button
               type="button"
-              aria-label="Expand sidebar"
-              title="Expand sidebar"
+              aria-label={t('Expand sidebar')}
+              title={t('Expand sidebar')}
               onClick={() => setPanelCollapsed(false)}
               className="absolute left-3 top-2.5 z-20 grid size-7 place-items-center rounded-md text-text-tertiary hover:bg-bg-hover hover:text-text-secondary"
             >
@@ -184,7 +186,7 @@ export function CloudSpaceView({ client, session, route, onSignOut }: CloudSpace
           <ContentHeader>
             <ContentBreadcrumb>
               {panelCollapsed && <span style={{ width: 28 }} />}
-              <span className="text-text-secondary">{space?.name ?? 'Cloud'}</span>
+              <span className="text-text-secondary">{space?.name ?? t('Cloud')}</span>
               {headerLabel && (
                 <>
                   <span className="text-border-hover">/</span>
@@ -201,7 +203,7 @@ export function CloudSpaceView({ client, session, route, onSignOut }: CloudSpace
             {spaceError ? (
               <div className="p-8"><CloudNotice tone="error">{spaceError}</CloudNotice></div>
             ) : !space ? (
-              <div className="p-10 text-sm text-text-tertiary">Loading Space…</div>
+              <div className="p-10 text-sm text-text-tertiary">{t('Loading Space…')}</div>
             ) : route.view === 'wiki' ? (
               <CloudWikiView
                 client={client}
@@ -225,9 +227,9 @@ export function CloudSpaceView({ client, session, route, onSignOut }: CloudSpace
   );
 }
 
-function cloudHeaderLabel(route: ParsedCloudRoute): string {
-  if (route.view === 'reviews') return route.documentPath ? 'Review' : 'Reviews';
-  if (route.view === 'members') return 'Members';
+function cloudHeaderLabel(route: ParsedCloudRoute, t: (key: 'Review' | 'Reviews' | 'Members') => string): string {
+  if (route.view === 'reviews') return route.documentPath ? t('Review') : t('Reviews');
+  if (route.view === 'members') return t('Members');
   if (!route.documentPath) return '';
   return route.documentPath
     .split('/')

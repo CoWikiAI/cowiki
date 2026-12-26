@@ -16,6 +16,7 @@ import {
 
 const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
 const loginPage = readFileSync(new URL('../src/pages/LoginPage.tsx', import.meta.url), 'utf8');
+const loginCss = readFileSync(new URL('../src/pages/LoginPage.css', import.meta.url), 'utf8');
 const spaceRail = readFileSync(new URL('../src/components/layout/SpaceRail.tsx', import.meta.url), 'utf8');
 
 test('web GitHub login keeps the existing browser URL', () => {
@@ -149,6 +150,9 @@ test('desktop sign in follows the local-first shell design', () => {
   assert.doesNotMatch(loginPage, /人与 AI 共建的知识空间/);
   assert.match(spaceRail, /Not signed in/);
   assert.match(spaceRail, />\s*(?:\{t\(')?Sign in(?:'\)\})?\s*</);
+  assert.match(loginCss, /:lang\(zh-CN\) \.login-column h1 \{[^}]*word-break:\s*keep-all;/);
+  assert.match(loginCss, /:lang\(zh-CN\) \.login-column h1 \{[^}]*width:\s*max-content;/);
+  assert.match(loginCss, /\.login-actions \{[^}]*width:\s*min\(300px, 100%\);/);
 });
 
 test('desktop OAuth errors explain timeout, cancellation and failures clearly', () => {

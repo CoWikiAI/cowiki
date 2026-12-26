@@ -1,4 +1,5 @@
 import type { BrokenLink } from '@/api';
+import { translate, type Locale } from './i18n.ts';
 
 export interface BrokenLinkGroup {
   sourcePath: string;
@@ -18,9 +19,9 @@ export function linkDiagnosticsMode(state: {
   return state.count === 0 ? 'clean' : 'broken';
 }
 
-export function brokenLinkSummary(count: number): string {
-  if (count === 0) return 'No broken links';
-  return `${count} broken ${count === 1 ? 'link' : 'links'}`;
+export function brokenLinkSummary(count: number, locale: Locale = 'en'): string {
+  if (count === 0) return translate(locale, 'No broken links');
+  return translate(locale, count === 1 ? '{count} broken link' : '{count} broken links', { count });
 }
 
 export function groupBrokenLinks(links: BrokenLink[]): BrokenLinkGroup[] {

@@ -40,7 +40,7 @@ function CommentThread({
   onUnresolve?: (id: string) => void;
   onReply?: (body: string, parentId: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [replyBody, setReplyBody] = useState('');
 
@@ -64,7 +64,7 @@ function CommentThread({
               {c.user_id.slice(0, 1).toUpperCase()}
             </div>
             <span style={{ fontSize: 12, fontWeight: 600, color: C.ink }}>{c.user_id.slice(0, 8)}</span>
-            <span style={{ fontSize: 11, color: C.muted }}>{timeAgo(c.created_at)}</span>
+            <span style={{ fontSize: 11, color: C.muted }}>{timeAgo(c.created_at, locale)}</span>
             {c.resolved && <span style={{ fontSize: 11, color: C.green, fontWeight: 500 }}>{t('Resolved')}</span>}
           </div>
           <div style={{ fontSize: 13, color: C.ink2, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>{c.body}</div>
@@ -189,7 +189,7 @@ function HunkView({
   onUnresolve?: (id: string) => void;
   onReply?: (body: string, parentId: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const lineComments = (line: DiffLine): ReviewComment[] => {
     const ln = line.kind === 'del' ? line.old_line : line.new_line;
     if (ln == null) return [];
@@ -204,7 +204,7 @@ function HunkView({
           background: C.bg, color: C.faint, fontSize: 12,
           padding: '4px 12px', borderBottom: `1px solid ${C.lineSoft}`,
         }}>
-          {hunkLabel(hunk.header)}
+          {hunkLabel(hunk.header, locale)}
         </td>
       </tr>
       {hunk.lines.map((line, i) => {
@@ -351,7 +351,7 @@ function FileDiffCard({
       await onEditSave(file.path, draft);
       setEditing(false);
     } catch (e) {
-      setEditError(e instanceof Error ? e.message : 'Failed to save');
+      setEditError(e instanceof Error ? e.message : t('Failed to save'));
     } finally {
       setSaving(false);
     }
@@ -381,7 +381,7 @@ function FileDiffCard({
         {onEditSave && file.new_content != null && !editing && (
           <button
             onClick={(e) => { e.stopPropagation(); startEdit(); }}
-            title="Edit this file in the review (amends the submission snapshot)"
+            title={t('Edit this file in the review (amends the submission snapshot)')}
             style={{
               display: 'flex', alignItems: 'center', gap: 4, padding: '3px 9px', borderRadius: 6,
               border: `1px solid ${C.line}`, background: C.panel, color: C.ink2,

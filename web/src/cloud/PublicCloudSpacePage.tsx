@@ -13,8 +13,10 @@ import {
   type PublicCloudSpace,
 } from './client';
 import { resolveInitialCloudPage } from './cloud-shell-model';
+import { useI18n } from '../lib/I18nContext';
 
 export function PublicCloudSpacePage() {
+  const { t } = useI18n();
   const { slug = '', '*': routePath = '' } = useParams();
   const navigate = useNavigate();
   const client = useMemo(
@@ -49,11 +51,11 @@ export function PublicCloudSpacePage() {
       })
       .catch((cause) => {
         if (active) {
-          setError(cause instanceof Error ? cause.message : 'This Space is unavailable.');
+          setError(cause instanceof Error ? cause.message : t('This Space is unavailable.'));
         }
       });
     return () => { active = false; };
-  }, [client, slug]);
+  }, [client, slug, t]);
 
   useEffect(() => {
     if (!tree || documentPath) return;
@@ -75,22 +77,22 @@ export function PublicCloudSpacePage() {
       })
       .catch((cause) => {
         if (active) {
-          setError(cause instanceof Error ? cause.message : 'Could not load this page.');
+          setError(cause instanceof Error ? cause.message : t('Could not load this page.'));
         }
       });
     return () => { active = false; };
-  }, [client, documentPath, slug]);
+  }, [client, documentPath, slug, t]);
 
   if (error) {
     return (
       <main className="grid min-h-screen place-items-center bg-bg px-6 text-text">
         <div className="max-w-md rounded-xl border bg-panel p-8 text-center">
-          <h1 className="view-title">Space unavailable</h1>
+          <h1 className="view-title">{t('Space unavailable')}</h1>
           <p className="mt-3 text-sm leading-6 text-text-tertiary">
-            It may be private, missing, or temporarily unavailable.
+            {t('It may be private, missing, or temporarily unavailable.')}
           </p>
           <Link className="mt-5 inline-block text-sm text-accent hover:underline" to="/login">
-            Sign in with GitHub
+            {t('Sign in with GitHub')}
           </Link>
         </div>
       </main>
@@ -98,7 +100,7 @@ export function PublicCloudSpacePage() {
   }
 
   if (!space || !tree) {
-    return <div className="grid min-h-screen place-items-center bg-bg text-sm text-text-tertiary">Loading Space…</div>;
+    return <div className="grid min-h-screen place-items-center bg-bg text-sm text-text-tertiary">{t('Loading Space…')}</div>;
   }
 
   return (
@@ -106,12 +108,12 @@ export function PublicCloudSpacePage() {
       <aside className="hidden w-72 shrink-0 border-r bg-panel md:block">
         <div className="border-b p-5">
           <div className="mb-2 flex items-center gap-2 text-small font-medium text-green">
-            <Globe2 size={14} /> Public Space
+            <Globe2 size={14} /> {t('Public Space')}
           </div>
           <h1 className="font-serif text-xl font-semibold">{space.name}</h1>
-          <p className="mt-1 text-xs text-text-tertiary">Merged pages from Cloud main</p>
+          <p className="mt-1 text-xs text-text-tertiary">{t('Merged pages from Cloud main')}</p>
         </div>
-        <nav aria-label="Published pages" className="space-y-1 p-3">
+        <nav aria-label={t('Published pages')} className="space-y-1 p-3">
           {pages.map((page) => (
             <Link
               key={page.path}
@@ -131,7 +133,7 @@ export function PublicCloudSpacePage() {
       <main className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center justify-between border-b bg-panel px-5 md:px-8">
           <div className="min-w-0 truncate text-sm font-semibold md:hidden">{space.name}</div>
-          <div className="hidden text-xs text-text-tertiary md:block">{documentPath || 'Published knowledge'}</div>
+          <div className="hidden text-xs text-text-tertiary md:block">{documentPath || t('Published knowledge')}</div>
           <div className="flex items-center gap-3">
             {activeLineage && (
               <PageInfoHeaderToggle
@@ -146,7 +148,7 @@ export function PublicCloudSpacePage() {
               />
             )}
             <Link className="text-xs font-semibold text-accent hover:underline" to="/login">
-              Sign in to collaborate
+              {t('Sign in to collaborate')}
             </Link>
           </div>
         </header>
@@ -166,9 +168,9 @@ export function PublicCloudSpacePage() {
               }}
             />
           ) : pages.length === 0 ? (
-            <div className="p-10 text-sm text-text-tertiary">No published Markdown pages yet.</div>
+            <div className="p-10 text-sm text-text-tertiary">{t('No published Markdown pages yet.')}</div>
           ) : (
-            <div className="p-10 text-sm text-text-tertiary">Loading page…</div>
+            <div className="p-10 text-sm text-text-tertiary">{t('Loading page…')}</div>
           )}
         </div>
       </main>

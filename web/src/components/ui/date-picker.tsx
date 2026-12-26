@@ -71,7 +71,7 @@ export function MonthCalendar({
             <button
               key={key}
               type="button"
-              aria-label={date.toDateString()}
+              aria-label={locale === "en" ? date.toDateString() : date.toLocaleDateString(intl, { dateStyle: "full" })}
               aria-pressed={isSelected}
               disabled={!allowed}
               onClick={() => onChoose(key)}

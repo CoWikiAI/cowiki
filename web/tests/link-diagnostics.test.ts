@@ -19,6 +19,7 @@ test('broken-link summaries and groups stay concise', () => {
   assert.equal(brokenLinkSummary(0), 'No broken links');
   assert.equal(brokenLinkSummary(1), '1 broken link');
   assert.equal(brokenLinkSummary(4), '4 broken links');
+  assert.equal(brokenLinkSummary(4, 'zh-CN'), '4 个断链');
   assert.deepEqual(groupBrokenLinks([
     { source_path: 'alpha.md', source_title: 'Alpha', target: 'missing-one' },
     { source_path: 'alpha.md', source_title: 'Alpha', target: 'missing-two' },

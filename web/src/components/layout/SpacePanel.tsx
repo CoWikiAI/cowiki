@@ -496,7 +496,7 @@ function PageTreeItem({
               <button
                 type="button"
                 data-row-menu
-                aria-label={`Folder options for ${title}`}
+                aria-label={t('Folder options for {title}', { title })}
                 onClick={(e) => e.stopPropagation()}
                 className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
                 style={{
@@ -558,7 +558,7 @@ function PageTreeItem({
           <button
             type="button"
             data-row-menu
-            aria-label={`Page options for ${title}`}
+            aria-label={t('Page options for {title}', { title })}
             onClick={(e) => e.stopPropagation()}
             className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
             style={{

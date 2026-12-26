@@ -6,7 +6,7 @@ export default defineConfig({
   workers: 1,
   reporter: 'list',
   projects: [
-    { name: 'chromium', use: { browserName: 'chromium' } },
-    { name: 'webkit', use: { browserName: 'webkit' } },
+    { name: 'chromium', use: { browserName: 'chromium', locale: 'en-US' } },
+    { name: 'webkit', use: { browserName: 'webkit', locale: 'en-US' } },
   ],
 });

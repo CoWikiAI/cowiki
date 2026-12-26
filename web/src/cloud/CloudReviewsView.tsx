@@ -7,6 +7,8 @@ import { ReviewBackButton } from '../components/review/ReviewBackButton';
 import { ReviewInbox, ReviewInboxRow } from '../components/review/ReviewInbox';
 import { AvatarBadge } from '../components/ui/avatar-badge';
 import { C } from '../lib/design';
+import { reviewStatusLabel } from '../lib/i18n-labels';
+import { useI18n } from '../lib/I18nContext';
 import type {
   CloudClient,
   CloudPullRequest,
@@ -28,6 +30,7 @@ export function CloudReviewsView({
   space: CloudSpace;
   pullRequestId?: string;
 }) {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const [pullRequests, setPullRequests] = useState<CloudPullRequest[]>([]);
   const [loading, setLoading] = useState(true);
@@ -47,12 +50,12 @@ export function CloudReviewsView({
     } catch (cause) {
       setNotice({
         tone: 'error',
-        message: cause instanceof Error ? cause.message : 'Could not load pull requests.',
+        message: cause instanceof Error ? cause.message : t('Could not load pull requests.'),
       });
     } finally {
       setLoading(false);
     }
-  }, [client, space.id]);
+  }, [client, space.id, t]);
 
   useEffect(() => {
     let active = true;
@@ -64,7 +67,7 @@ export function CloudReviewsView({
         if (active) {
           setNotice({
             tone: 'error',
-            message: cause instanceof Error ? cause.message : 'Could not load pull requests.',
+            message: cause instanceof Error ? cause.message : t('Could not load pull requests.'),
           });
         }
       })
@@ -72,7 +75,7 @@ export function CloudReviewsView({
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, [client, space.id]);
+  }, [client, space.id, t]);
 
   const selectedId = selected?.id;
   const selectedHeadOid = selected?.headOid;
@@ -87,12 +90,12 @@ export function CloudReviewsView({
         if (active) {
           setDiffError({
             pullRequestId: selectedId,
-            message: cause instanceof Error ? cause.message : 'Could not load this diff.',
+            message: cause instanceof Error ? cause.message : t('Could not load this diff.'),
           });
         }
       });
     return () => { active = false; };
-  }, [client, selectedHeadOid, selectedId, space.id]);
+  }, [client, selectedHeadOid, selectedId, space.id, t]);
 
   const currentDiff = selected && diff?.headOid === selected.headOid ? diff : null;
   const currentDiffError = selected && diffError?.pullRequestId === selected.id
@@ -104,11 +107,11 @@ export function CloudReviewsView({
     setNotice(null);
     try {
       await client.approvePullRequest(space.id, pullRequest.id);
-      setNotice({ tone: 'success', message: 'Approval recorded for the current head.' });
+      setNotice({ tone: 'success', message: t('Approval recorded for the current head.') });
     } catch (cause) {
       setNotice({
         tone: 'error',
-        message: cause instanceof Error ? cause.message : 'Approval failed.',
+        message: cause instanceof Error ? cause.message : t('Approval failed.'),
       });
     } finally {
       await loadPullRequests();
@@ -124,10 +127,10 @@ export function CloudReviewsView({
       await client.mergePullRequest(space.id, pullRequest.id, expectedHeadOid);
       setNotice({
         tone: 'success',
-        message: `Pull request #${pullRequest.number} merged into Cloud main.`,
+        message: t('Pull request #{number} merged into Cloud main.', { number: pullRequest.number }),
       });
     } catch (cause) {
-      setNotice({ tone: 'error', message: cloudMergeErrorMessage(cause) });
+      setNotice({ tone: 'error', message: cloudMergeErrorMessage(cause, t) });
     } finally {
       await loadPullRequests();
       setPending('');
@@ -153,8 +156,8 @@ export function CloudReviewsView({
           />
         ) : (
           <ReviewInbox
-            description="Changes waiting to reach Cloud main."
-            empty="No pull requests yet."
+            description={t('Changes waiting to reach Cloud main.')}
+            empty={t('No pull requests yet.')}
             loading={loading}
           >
             {!loading && pullRequests.length
@@ -165,7 +168,7 @@ export function CloudReviewsView({
                   icon={<GitPullRequest size={16} />}
                   title={`#${pullRequest.number} ${pullRequest.title}`}
                   subtitle={`${pullRequest.authorName} · ${pullRequest.headRef} → ${pullRequest.baseRef}`}
-                  status={statusLabel(pullRequest.status)}
+                  status={reviewStatusLabel(pullRequest.status, t)}
                   onOpen={() => navigate(cloudSpaceRoute(space.id, 'reviews', pullRequest.id))}
                   trailing={<AvatarBadge name={pullRequest.authorName} size={22} />}
                 />
@@ -201,11 +204,12 @@ function CloudReviewDetail({
   pending: string;
   pullRequest: CloudPullRequest | null;
 }) {
+  const { t } = useI18n();
   if (loading && !pullRequest) {
-    return <p style={{ color: C.muted, fontSize: 14 }}>Loading Review…</p>;
+    return <p style={{ color: C.muted, fontSize: 14 }}>{t('Loading Review…')}</p>;
   }
   if (!pullRequest) {
-    return <CloudNotice tone="error">This pull request could not be found.</CloudNotice>;
+    return <CloudNotice tone="error">{t('This pull request could not be found.')}</CloudNotice>;
   }
 
   const diffs = diff ? cloudDiffToFileDiffs(diff) : null;
@@ -228,7 +232,7 @@ function CloudReviewDetail({
           <p style={{ margin: '6px 0 0 28px', color: C.muted, fontSize: 13 }}>
             {pullRequest.authorName} · {pullRequest.headRef} → {pullRequest.baseRef}
           </p>
-          <span style={statusPillStyle}>{statusLabel(pullRequest.status)}</span>
+          <span style={statusPillStyle}>{reviewStatusLabel(pullRequest.status, t)}</span>
         </div>
 
         {pullRequest.status === 'open' && (
@@ -239,7 +243,7 @@ function CloudReviewDetail({
                 disabled={Boolean(pending) || !diff}
                 onClick={() => void onApprove(pullRequest)}
               >
-                <Check size={14} /> {pending === 'approve' ? 'Approving…' : 'Approve'}
+                <Check size={14} /> {pending === 'approve' ? t('Approving…') : t('Approve')}
               </ActionButton>
             )}
             {canMergePullRequest && (
@@ -247,7 +251,7 @@ function CloudReviewDetail({
                 disabled={Boolean(pending) || !diff}
                 onClick={() => void onMerge(pullRequest)}
               >
-                <GitMerge size={14} /> {pending === 'merge' ? 'Merging…' : 'Merge into main'}
+                <GitMerge size={14} /> {pending === 'merge' ? t('Merging…') : t('Merge into main')}
               </ActionButton>
             )}
           </div>
@@ -261,7 +265,7 @@ function CloudReviewDetail({
       )}
       {diffError && <p style={{ color: C.red, fontSize: 13, marginTop: 18 }}>{diffError}</p>}
       {!diffs && !diffError ? (
-        <p style={{ color: C.muted, fontSize: 14, marginTop: 24 }}>Loading changes…</p>
+        <p style={{ color: C.muted, fontSize: 14, marginTop: 24 }}>{t('Loading changes…')}</p>
       ) : diffs ? (
         <div style={{ marginTop: 24 }}>
           <DiffView diffs={diffs} />
@@ -318,9 +322,3 @@ const statusPillStyle: React.CSSProperties = {
   fontSize: 12,
   fontWeight: 650,
 };
-
-function statusLabel(status: CloudPullRequest['status']): string {
-  if (status === 'merged') return 'Merged';
-  if (status === 'closed') return 'Closed';
-  return 'Open';
-}

@@ -1,5 +1,6 @@
 import { Minus, Plus } from "lucide-react"
 
+import { useI18n } from "@/lib/I18nContext"
 import { cn } from "@/lib/utils"
 
 /** A small whole-number field with − and + steps, in place of the
@@ -22,6 +23,7 @@ function NumberField({
   step?: number
   className?: string
 }) {
+  const { t } = useI18n()
   const clamp = (next: number) => Math.min(max, Math.max(min, next))
   const stepButton = "flex h-full w-6 shrink-0 items-center justify-center text-text-tertiary transition-colors hover:bg-bg-hover hover:text-text disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-3"
   return (
@@ -32,7 +34,7 @@ function NumberField({
         className
       )}
     >
-      <button type="button" className={stepButton} aria-label={`Decrease ${label}`} disabled={value <= min} onClick={() => onChange(clamp(value - step))}>
+      <button type="button" className={stepButton} aria-label={t("Decrease {label}", { label })} disabled={value <= min} onClick={() => onChange(clamp(value - step))}>
         <Minus />
       </button>
       <input
@@ -49,7 +51,7 @@ function NumberField({
           if (Number.isFinite(parsed)) onChange(clamp(parsed))
         }}
       />
-      <button type="button" className={stepButton} aria-label={`Increase ${label}`} disabled={value >= max} onClick={() => onChange(clamp(value + step))}>
+      <button type="button" className={stepButton} aria-label={t("Increase {label}", { label })} disabled={value >= max} onClick={() => onChange(clamp(value + step))}>
         <Plus />
       </button>
     </span>
