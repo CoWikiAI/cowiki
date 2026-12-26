@@ -20,14 +20,16 @@ the identity palette/hash, `fonts.mono`, `radii`, `shadows`, and
 Calm and spare, in the spirit of Obsidian, Notion and Bramble: the content
 leads and the chrome stays quiet. Check every new screen against these.
 
-- **Few words.** No explanatory subtitle under a page or dialog title. A
-  control gets at most one short line of help, and only when the choice is
-  not obvious. An empty state is one sentence.
+- **Say it once.** Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
+  Put shared context in the heading or filter, not in every row. For example,
+  a timeline filtered to one app shows its name once, then times and sites.
+  Keep accessible names, units, recording state and the consequences of a
+  choice. Put those details where the decision happens.
 - **Hairlines, not boxes.** Separate sections with a hairline
   (`border-border-soft`); never put a bordered card inside another bordered
   card. Lists are rows, not a stack of cards.
-- **One thing per row.** A glyph, a name, at most one quiet value on the
-  right. Details open on hover or click.
+- **One thing per row.** Lead with the name and align comparable values
+  on the right. Details available on hover must also work from the keyboard.
 - **Colour as marks.** The accent fills one primary action per view (Send,
   Review, Allow once) and small marks (a dot, an icon, today in a calendar).
   It never fills a card or a section, and links to pages are ink or muted,
@@ -35,9 +37,6 @@ leads and the chrome stays quiet. Check every new screen against these.
   block.
 - **Sentence case.** No ALL CAPS headings or labels. Section headings are 13px,
   weight 600, ink.
-- **Say a thing once.** If a tab already says "No date", the list under it does
-  not repeat "NO DATE · 22"; if every task in a group lives on one page, the
-  page name appears once as the group's heading.
 - **Fold the process.** An Agent's tool steps fold into one muted summary line
   ("2 commands · 1 tool call") that opens to every step; finished steps carry
   no check mark, only failed, declined and stopped ones get a mark.
@@ -47,7 +46,7 @@ leads and the chrome stays quiet. Check every new screen against these.
 
 ## View layout
 
-Every tool view (Tasks, Flashcards, History, Broken links, Reviews, Members,
+Every tool view (Tasks, Flashcards, Screen time, History, Broken links, Reviews, Members,
 Notifications, Review details, Cloud pages) is built the same way, with
 `components/ui/view-header`:
 
@@ -248,9 +247,10 @@ one muted line, then *Continue with GitHub* (ink) and *Continue locally*
 - **One Settings window** (user decision 2026-11-24), as in Notion or
   Linear: a left list in two groups. **The open Space** (General: where it
   lives and its Cloud action, modules, templates; then one page per module
-  with options, e.g. Journal) is stored in the Space and shared with its
-  members, so its changes are saved together from a bar that appears once
-  something changed. **App** (General: appearance, language, default Agent,
+  with options, e.g. Journal) saves shared changes together from a bar
+  that appears once something changed. Device-only module switches such as
+  Screen time apply immediately and never change the Space. State that scope
+  next to the switch. **App** (General: appearance, language, default Agent,
   history checkpoints; Account; API Keys) is only you, on this computer, and
   applies at once. The **Settings** gear at the foot of the sidebar opens
   the Space's group; *Settings* in the avatar menu opens the app's. The
@@ -495,6 +495,11 @@ view titles itself with `.page-title` or a serif font instead of
 `ViewHeader` / `.view-title`.
 
 ## Reviewing the whole app
+
+At each design review, prune this guide against the current screens. Remove
+obsolete rules, merge duplicates and keep only practices that guide a choice
+across views. Add a short example when a new pattern has proved useful.
+Keep one-off decisions with their component, not in the principles above.
 
 `tests/browser/screens.spec.ts` photographs every main screen (Home,
 Journals, a page read and edited, Tasks, Flashcards and a study card,

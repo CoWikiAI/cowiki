@@ -135,9 +135,9 @@ export function SpacePanel({
     );
   }
 
-  const navItems: { tab: NavTab; icon: React.ReactNode; label: string; badge?: number; hide?: boolean; action?: string }[] = [
+  const navItems: { tab: NavTab; icon: React.ReactNode; label: string; badge?: number; hide?: boolean; action?: string; indicator?: string }[] = [
     { tab: 'home', icon: <House size={16} />, label: 'Home' },
-    ...pluginViews.map(({ tab, icon: Icon, label }) => ({ tab, icon: <Icon size={16} />, label })),
+    ...pluginViews.map(({ tab, icon: Icon, label, indicator }) => ({ tab, icon: <Icon size={16} />, label, indicator })),
     ...pluginActions.map((action) => ({ tab: `plugin:${action.id}` as const, action: action.id,
       icon: action.icon === 'calendar' ? <CalendarDays size={16} /> : <FileText size={16} />, label: action.label })),
     { tab: 'reviews', icon: <GitPullRequest size={16} />, label: 'Reviews', badge: reviewCount || undefined, hide: !showReviews },
@@ -257,6 +257,7 @@ export function SpacePanel({
             >
               <span className={cn('flex shrink-0', active ? 'text-accent' : 'text-text-tertiary')}>{n.icon}</span>
               <span style={{ flex: 1 }}>{tl(n.label)}</span>
+              {n.indicator && <span className="size-2 rounded-full bg-accent" title={n.indicator} aria-hidden />}
               {n.badge != null && n.badge > 0 && (
                 <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-bg-active px-1.5 text-caption font-semibold tabular-nums text-text-secondary">
                   {n.badge}

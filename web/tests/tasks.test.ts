@@ -294,10 +294,26 @@ test('the week board collects open, in-progress and finished tasks', () => {
     '- [x] Done before ✅ 2026-10-19',
     '- [-] Cancelled 📅 2026-10-28',
   ].join('\n'));
-  const board = weekBoard(tasks, '2026-10-26', '2026-11-01');
+  const board = weekBoard(tasks, '2026-10-26', '2026-11-01', '2026-10-28');
   assert.deepEqual(board.todo.map((task) => task.text), ['This week', 'Overdue']);
   assert.deepEqual(board.doing.map((task) => task.text), ['Doing this week', 'Doing overdue', 'Doing no date']);
   assert.deepEqual(board.done.map((task) => task.text), ['Done later', 'Done this week']);
+});
+
+test('the week board puts today first, then recent overdue, then the coming days', () => {
+  const lines = (mark: string) => [
+    `- [${mark}] Sunday 📅 2026-11-01`,
+    `- [${mark}] Old 📅 2023-01-12`,
+    `- [${mark}] Friday 📅 2026-10-30`,
+    `- [${mark}] Yesterday 📅 2026-10-27`,
+    `- [${mark}] Today 📅 2026-10-28`,
+    `- [${mark}] Also today 📅 2026-10-28`,
+  ];
+  const tasks = extractTasks('Week.md', [...lines(' '), '- [/] No date', ...lines('/')].join('\n'));
+  const board = weekBoard(tasks, '2026-10-26', '2026-11-01', '2026-10-28');
+  const order = ['Today', 'Also today', 'Yesterday', 'Old', 'Friday', 'Sunday'];
+  assert.deepEqual(board.todo.map((task) => task.text), order);
+  assert.deepEqual(board.doing.map((task) => task.text), [...order, 'No date']);
 });
 
 test('any list tab reads as a board: open tasks by status, Done is what finished today', () => {
@@ -341,7 +357,7 @@ test('Logseq tasks moved to Done stay visible on week and tab boards, with journ
   const groups = groupTasks(tasks, today);
   const text = (items: { text: string }[]) => items.map((task) => task.text);
 
-  const week = weekBoard(tasks, '2026-11-23', '2026-11-29');
+  const week = weekBoard(tasks, '2026-11-23', '2026-11-29', '2026-11-24');
   assert.deepEqual(text(week.done), ['Call Ana', 'External journal Logseq task']);
 
   const todayBoard = tabBoard(tasks, groups, 'today', today);

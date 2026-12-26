@@ -25,6 +25,7 @@ async function openModulesSettings(page: Page) {
 const today = 'Daily/2026-11-01'; // local day at 02:30 UTC on November 2
 const unknownSettings = { version: 7, data: ['preserve'] };
 interface FixtureOptions {
+  activity?: { flags: boolean[]; windows?: boolean; rows: { start: number; end: number; app: string; site?: string }[] };
   beforeWrite?: () => Promise<void>;
   onRemove?: (space: string) => void;
   beforeConfig?: (space: string) => Promise<void>;
@@ -53,11 +54,18 @@ async function desktop(page: Page, options: FixtureOptions = {}) {
   const calls: Record<string, number> = {};
   const meta = (slug: string) => ({ slug, path: slug + '.md', title: slug, summary: '', branch: 'main', kind: 'page', children: [] });
   await page.clock.setFixedTime(new Date('2026-11-02T02:30:00Z'));
+  if (options.activity) await page.addInitScript((windows) => {
+    const platform = windows ? 'Win32' : 'MacIntel';
+    Object.defineProperty(navigator, 'platform', { value: platform });
+  }, !!options.activity.windows);
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   await page.exposeFunction('fixtureInvoke', async (cmd: string, args: { spaceSlug: string; pageSlug: string; content: string; createOnly: boolean; expectedContent?: string; config: typeof config }) => {
     calls[cmd] = (calls[cmd] ?? 0) + 1;
     const notes = args?.spaceSlug === 'work' ? otherFiles : files;
     switch (cmd) {
+      case 'activity_tracking': options.activity!.flags.push(Reflect.get(args, 'enabled')); return;
+      case 'activity_read': return { rows: options.activity!.rows, recording: options.activity!.flags.at(-1) ?? false, active: false, failed: false };
+      case 'activity_clear': options.activity!.rows = []; return;
       case 'local_list_spaces': return options.secondSpace ? [space, work] : [space];
       case 'local_remove_space': options.onRemove?.(args.spaceSlug); return;
       case 'local_list_pages': return Array.from(notes.keys(), meta);
@@ -108,6 +116,228 @@ const todayEntry = (page: Page) => page.getByRole('region', { name: todayLabel }
 const emptyDay = (page: Page) => todayEntry(page).getByRole('button', { name: 'Write in this day' });
 
 const homeButton = (page: Page) => page.getByRole('button', { name: 'Home', exact: true });
+
+function weekFixture() {
+  const day = Date.parse('2026-12-24T00:00:00-05:00') / 1000;
+  const spans: [number, number, string, string?][] = [
+    [502, 536, 'Mail'], [540, 582, 'CoWiki'], [584, 618, 'Google Chrome', 'arxiv.org'],
+    [619, 673, 'Visual Studio Code'], [680, 705, 'Terminal'], [709, 726, 'CoWiki'],
+    [804, 850, 'Google Chrome', 'github.com'], [855, 888, 'CoWiki'], [890, 946, 'Visual Studio Code'],
+    [953, 993, 'Zoom'], [1002, 1030, 'CoWiki'], [1030, 1052, 'Terminal'], [1060, 1073, 'Mail'],
+    [1140, 1190, 'CoWiki'], [1190, 1220, 'Google Chrome', 'docs.rs'],
+  ];
+  const rows = spans.map(([a, b, app, site]) => ({ start: day + a * 60, end: day + b * 60, app, site }));
+  for (const [i, minutes] of [255, 334, 112, 426, 325, 384].entries()) {
+    const start = day - (6 - i) * 86400 + 9 * 3600;
+    rows.push({ start, end: start + minutes * 60, app: 'CoWiki', site: undefined });
+  }
+  return rows;
+}
+
+test('screen time: Chinese week, timeline, narrow desktop and private copy', async ({ page, browserName }) => {
+  const rows = weekFixture();
+  const state = await desktop(page, { activity: { flags: [], rows } });
+  await page.clock.setFixedTime(new Date('2026-12-25T03:00:00Z'));
+  await page.addInitScript(() => {
+    localStorage.setItem('cowiki.locale', 'zh-CN');
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: (value: string) => Reflect.set(window, 'summaryText', value) } });
+  });
+  await page.setViewportSize({ width: 1380, height: 916 });
+  await page.goto(origin);
+  await page.getByRole('button', { name: '屏幕时间', exact: true }).click({ timeout: 4500 });
+  const total = page.getByTestId('usage-total');
+  await expect(total).toHaveText('8小时 44分');
+  await page.mouse.move(2, 2);
+  const plot = page.getByRole('group', { name: '分时用量' });
+  const initialPosition = await plot.boundingBox();
+  const preview = process.env.COWIKI_PREVIEW;
+  if (preview) await page.screenshot({ path: preview + '/screen-time-' + browserName + '.png', animations: 'disabled' });
+  await page.getByRole('button', { name: /Google Chrome/ }).hover();
+  await expect(total).toHaveText('1小时 50分 / 8小时 44分', { timeout: 1600 });
+  expect(await plot.boundingBox()).toEqual(initialPosition);
+  await expect(page.locator('.usage-hour .usage-highlight')).toHaveCount(6, { timeout: 2000 });
+  if (preview) await page.screenshot({ path: preview + '/focus-' + browserName + '.png', animations: 'disabled' });
+  await page.mouse.move(2, 2);
+  await expect(page.locator('.usage-hour .usage-highlight')).toHaveCount(0);
+  await expect(total).toHaveText('8小时 44分');
+  await page.getByRole('button', { name: '屏幕时间操作' }).click();
+  await page.getByRole('menuitem', { name: '复制 Markdown' }).click();
+  await expect(page.getByRole('status').filter({ hasText: '已复制摘要' })).toBeVisible();
+  const copied = await page.evaluate(() => Reflect.get(window, 'summaryText'));
+  expect(copied).toContain('Google Chrome');
+  expect(copied).not.toContain('github.com');
+  await page.getByRole('button', { name: '前一天' }).click();
+  await page.getByRole('button', { name: '后一天' }).click();
+  await page.getByRole('button', { name: /Google Chrome/ }).click();
+  await expect(page.getByText('github.com')).toBeVisible();
+  const clear = page.getByRole('button', { name: '清除筛选：Google Chrome' });
+  await expect(clear).toBeVisible({ timeout: 2000 });
+  await expect(total).toHaveText('1小时 50分 / 8小时 44分');
+  await expect(page.getByText('Google Chrome', { exact: true })).toHaveCount(1);
+  await expect(page.getByText('arxiv.org')).toBeVisible();
+  await expect(page.getByText('docs.rs')).toBeVisible();
+  await page.setViewportSize({ width: 980, height: 680 });
+  const report = page.locator('.usage-page');
+  await expect.poll(() => report.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  if (preview) await page.screenshot({ path: preview + '/timeline-' + browserName + '.png', animations: 'disabled' });
+  await clear.press('Enter');
+  await expect(total).toHaveText('8小时 44分');
+  await expect(page.getByRole('tab', { name: '时间线' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('Google Chrome', { exact: true })).toHaveCount(3);
+  await expect(page.getByText('Zoom', { exact: true })).toBeVisible();
+  await plot.getByRole('button', { name: /09:00/ }).click();
+  await expect(total).toHaveText('58分 / 8小时 44分');
+  await expect(page.getByRole('list', { name: '09:00 – 10:00' })).toContainText('09:44 – 10:00');
+  await expect(page.getByRole('list', { name: '09:00 – 10:00' })).not.toContainText('Zoom');
+  expect(state.creates).toEqual([]);
+});
+
+
+test('screen time: keyboard drilldown keeps long app names and the reset control inside a narrow pane', async ({ page, browserName }) => {
+  const start = Date.parse('2026-11-01T14:00:00Z') / 1000;
+  const app = 'SampleScreenReaderWithAnUnusuallyLongUnbrokenNameForAccessibilityTesting';
+  await desktop(page, { activity: { flags: [], rows: [
+    { start, end: start + 900, app },
+    { start: start + 900, end: start + 2400, app: 'Notes' },
+  ] } });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 810, height: 670 });
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Screen time', exact: true }).click({ timeout: 3500 });
+  const entry = page.getByRole('button', { name: new RegExp(app) });
+  const total = page.getByTestId('usage-total');
+  const notes = page.getByRole('button', { name: /Notes/ });
+  await notes.focus();
+  await notes.press('ArrowDown');
+  await expect(entry).toBeFocused({ timeout: 1600 });
+  await expect(total).toHaveText('15m / 40m');
+  await page.keyboard.press('ArrowUp');
+  await expect(notes).toBeFocused();
+  await expect(total).toHaveText('25m / 40m');
+  await entry.press('Enter');
+  const clear = page.getByRole('button', { name: 'Clear filter: ' + app });
+  await expect(clear).toBeFocused({ timeout: 2000 });
+  await expect(page.getByRole('listitem').filter({ hasText: '15m' })).toContainText('09:00 – 09:15');
+  const pane = page.locator('.usage-page');
+  expect(await pane.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  if (process.env.COWIKI_PREVIEW) await page.screenshot({ path: process.env.COWIKI_PREVIEW + '/narrow-' + browserName + '.png', animations: 'disabled' });
+  await page.keyboard.press('Escape');
+  await expect(entry).toBeFocused();
+  await expect(page.getByRole('tab', { name: /Applications/ })).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Enter');
+  await expect(clear).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('Notes', { exact: true })).toBeVisible();
+  await expect(total).toHaveText('40m');
+});
+
+test.describe('screen time: Windows renderer', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/135.0' });
+  test('offers history import, but no native tracking', async ({ page }) => {
+    const flags: boolean[] = [];
+    await desktop(page, { activity: { flags, rows: [], windows: true } });
+    await page.goto(origin);
+    await page.getByRole('button', { name: 'Screen time', exact: true }).click({ timeout: 3500 });
+    await expect(page.getByText('Viewing history only. Automatic tracking needs macOS.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Start tracking' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Import ActivityWatch' }).click();
+    await expect(page.getByRole('button', { name: 'Choose JSON file' })).toBeVisible();
+    expect(flags).toEqual([]);
+  });
+});
+
+test('screen time: a 24 hour session stops automatically and is not saved as continuous tracking', async ({ page }) => {
+  const flags: boolean[] = [];
+  await desktop(page, { activity: { flags, rows: [] } });
+  await page.clock.install();
+  await page.goto(origin);
+  const tab = page.getByRole('button', { name: 'Screen time', exact: true });
+  const start = async () => {
+    await tab.click({ timeout: 3500 });
+    await page.getByRole('button', { name: 'Screen time actions' }).click({ timeout: 2000 });
+    await page.getByRole('menuitem', { name: 'Track for 24 hours' }).click();
+    await expect.poll(() => flags.at(-1)).toBe(true);
+  };
+  await start();
+  await expect(page.getByText('Waiting for activity')).toBeVisible({ timeout: 2000 });
+  await page.clock.fastForward(86401000);
+  await expect.poll(() => flags.at(-1)).toBe(false);
+  await start();
+  const count = flags.filter(Boolean).length;
+  await page.reload();
+  await tab.click();
+  await expect(page.getByRole('button', { name: 'Start tracking' })).toBeVisible();
+  expect(flags.filter(Boolean)).toHaveLength(count);
+});
+
+test('screen time: recording is opt-in, can be paused or hidden, and never edits the Space', async ({ page, browserName }) => {
+  const flags: boolean[] = [];
+  const state = await desktop(page, { activity: { flags, rows: [] } });
+  await page.goto(origin);
+  const tab = page.getByRole('button', { name: 'Screen time', exact: true });
+  await tab.click({ timeout: 3500 });
+  await expect(page.getByRole('heading', { name: 'Screen time' })).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Usage over seven days' })).toHaveCount(0);
+  await expect(page.getByText(/app names and times/i)).toBeVisible();
+  if (process.env.COWIKI_PREVIEW) await page.screenshot({ path: process.env.COWIKI_PREVIEW + '/empty-' + browserName + '.png' });
+  expect(flags).not.toContain(true);
+  const start = page.getByRole('button', { name: 'Start tracking' });
+  await start.click();
+  await expect.poll(() => flags.at(-1)).toBe(true);
+  await homeButton(page).click();
+  expect(flags.at(-1)).toBe(true);
+  await expect(tab.getByTitle('Tracking')).toBeVisible();
+  await tab.click();
+  await page.getByRole('button', { name: 'Pause tracking' }).click();
+  await expect.poll(() => flags.at(-1)).toBe(false);
+  await expect(tab.getByTitle('Tracking')).toHaveCount(0);
+  await start.click();
+  await expect.poll(() => flags.at(-1)).toBe(true);
+  await openModulesSettings(page);
+  await page.getByRole('checkbox', { name: /^Screen time/ }).uncheck();
+  await expect.poll(() => flags.at(-1)).toBe(false);
+  await page.keyboard.press('Escape');
+  await expect(tab).toHaveCount(0);
+  await expect(homeButton(page)).toHaveAttribute('aria-current', 'page');
+  await page.reload();
+  await expect(journalsButton(page)).toBeVisible();
+  await expect(tab).toHaveCount(0);
+  expect(flags.at(-1)).toBe(false);
+  expect(state.calls.local_write_space_config ?? 0).toBe(0);
+  expect(state.creates).toEqual([]);
+});
+
+test('screen time: day report, drilldown, journal navigation and erasure', async ({ page }) => {
+  const start = Date.parse('2026-11-01T14:00:00Z') / 1000;
+  const rows = [
+    { start, end: start + 3600, app: 'CoWiki' },
+    { start: start + 3600, end: start + 5400, app: 'Firefox', site: 'example.org' },
+    { start: start - 86400, end: start - 85800, app: 'Mail' },
+  ];
+  const state = await desktop(page, { activity: { flags: [], rows } });
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Screen time', exact: true }).click({ timeout: 3500 });
+  await expect(page.getByTestId('usage-total')).toHaveText('1h 30m');
+  await page.getByRole('button', { name: /Firefox/ }).last().click();
+  await expect(page.getByText('example.org')).toBeVisible();
+  await page.getByRole('button', { name: 'Previous day' }).click();
+  await expect(page.getByTestId('usage-total')).toHaveText('10m');
+  await page.getByRole('button', { name: 'Next day' }).click();
+  await expect(page.getByTestId('usage-total')).toHaveText('1h 30m');
+  await page.getByRole('button', { name: 'Screen time actions' }).click();
+  await page.getByRole('menuitem', { name: 'Open journal' }).click();
+  await expect(page.locator('.cm-content')).toContainText('From my template 2026-11-01');
+  expect(state.files.get(today)).toContain('From my template 2026-11-01');
+  expect(state.files.get(today)).not.toContain('Firefox');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('button', { name: 'Screen time actions' }).click();
+  await page.getByRole('menuitem', { name: 'Screen time settings' }).click();
+  await page.getByRole('button', { name: 'Clear history' }).click();
+  expect(state.calls.activity_clear).toBeFalsy();
+  await page.getByRole('button', { name: 'Delete all records' }).click();
+  await expect.poll(() => state.calls.activity_clear).toBe(1);
+  await expect(page.getByTestId('usage-total')).toHaveCount(0);
+});
 
 async function confirmSpaceRemoval(page: Page) {
   await page.getByRole('button', { name: 'Space actions' }).click();

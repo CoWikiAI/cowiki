@@ -43,8 +43,10 @@ export function PluginSettings({ plugins, features, preferences, onFeatures, onP
         <SettingSwitch
           label={tl(plugin.label)}
           description={tl(plugin.description)}
-          checked={plugin.enabled(features)}
-          onChange={(enabled) => onFeatures(plugin.setEnabled(features, enabled))}
+          checked={plugin.device ? plugin.device.value(preferences) : plugin.enabled(features)}
+          onChange={(enabled) => plugin.device
+            ? onPreferences(plugin.device.update(preferences, enabled))
+            : onFeatures(plugin.setEnabled(features, enabled))}
         />
       )}
       {plugin.settings && (!part || part === 'fields') && (
