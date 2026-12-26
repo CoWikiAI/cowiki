@@ -3,7 +3,7 @@
 // `grok agent stdio` (Grok Build 1.0.67). No network,
 // no credentials. Usage: node fake-acp-agent.mjs <scenario> [agent args]
 // Every message received is appended to $FAKE_LOG as one JSON line.
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const scenario = process.argv[2] ?? 'normal';
@@ -167,6 +167,16 @@ lines.on('line', async (line) => {
       }
       if (process.env.HERMES_EPHEMERAL_SYSTEM_PROMPT) {
         record({ method: '_test/hermes_env', prompt: process.env.HERMES_EPHEMERAL_SYSTEM_PROMPT });
+      }
+      if (process.env.OPENCODE_CONFIG_CONTENT) {
+        let instructionText = null;
+        let instructionPath = null;
+        try {
+          const parsed = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);
+          instructionPath = parsed?.instructions?.[0] ?? null;
+          if (instructionPath) instructionText = readFileSync(instructionPath, 'utf8');
+        } catch {}
+        record({ method: '_test/opencode_env', raw: process.env.OPENCODE_CONFIG_CONTENT, instructionPath, instructionText });
       }
       sessions.add('acp-1');
       if (scenario === 'deepseek') {

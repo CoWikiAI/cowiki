@@ -12,8 +12,13 @@ use super::rpc::{Framing, Incoming, RpcError, RpcProcess};
 use crate::terminal::AgentKind;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
+
+const OPENCODE_CONFIG_CONTENT_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 
 pub const ACP_PROTOCOL_VERSION: u64 = 1;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -52,15 +57,6 @@ pub fn launch_args(agent: AgentKind) -> Option<AcpLaunch> {
         AgentKind::Deepseek => Some((vec!["acp"], vec![])),
         _ => None,
     }
-}
-
-/// Agents with a native system-prompt surface get CoWiki instructions there
-/// (Codex, Claude, Hermes, Antigravity). DeepSeek Harness's ACP server has no
-/// such surface, so its instructions travel as the leading text block of the
-/// first prompt in a provider session. The remaining ACP agents are tracked in
-/// issue #186 and keep their current behavior.
-fn prompt_instructions(agent: AgentKind) -> bool {
-    agent == AgentKind::Deepseek
 }
 
 pub fn initialize_params() -> Value {
@@ -141,6 +137,58 @@ pub fn is_auth_required(error: &RpcError) -> bool {
     }
 }
 
+fn write_opencode_instructions_file(instructions: &str) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("cowiki-opencode-instructions");
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err(format!("{} must be a plain directory", dir.display()));
+        }
+        Ok(_) => {}
+        Err(_) => fs::create_dir_all(&dir).map_err(|error| error.to_string())?,
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+    let path = dir.join(format!(
+        "cowiki-protocol-{}.md",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).map_err(|error| error.to_string())?;
+    file.write_all(instructions.as_bytes())
+        .map_err(|error| error.to_string())?;
+    Ok(path)
+}
+
+fn merge_opencode_config_content(existing: Option<&str>, instruction_path: &Path) -> String {
+    let path_str = instruction_path.to_string_lossy().into_owned();
+    let mut config = existing
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if let Some(object) = config.as_object_mut() {
+        let entries = object
+            .entry("instructions".to_string())
+            .or_insert_with(|| json!([]));
+        if let Some(array) = entries.as_array_mut() {
+            if !array.iter().any(|item| item.as_str() == Some(&path_str)) {
+                array.push(Value::String(path_str));
+            }
+        } else {
+            *entries = json!([path_str]);
+        }
+    }
+    config.to_string()
+}
+
 struct PendingPermission {
     request_id: Value,
     options: Vec<Value>,
@@ -158,7 +206,9 @@ struct AcpState {
     /// `configOptions` (DeepSeek Harness) instead of ACP `models`.
     model_config_id: Option<String>,
     /// CoWiki instructions still to travel as the leading text block of the
-    /// next prompt (DeepSeek Harness ACP has no system-prompt surface).
+    /// first prompt of a new session when an ACP agent lacks both a native ACP
+    /// `_meta` system-prompt surface and a working per-agent CLI channel (#186
+    /// tier-3 fallback). Never populated on resumed/loaded sessions.
     instructions: String,
     instructions_sent: bool,
 }
@@ -168,6 +218,23 @@ pub struct AcpProvider {
     rpc: OnceLock<Arc<RpcProcess>>,
     state: Mutex<AcpState>,
     sink: EventSink,
+    instruction_file: Mutex<Option<PathBuf>>,
+}
+
+impl AcpProvider {
+    fn cleanup_instruction_file(&self) {
+        if let Ok(mut guard) = self.instruction_file.lock() {
+            if let Some(path) = guard.take() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+impl Drop for AcpProvider {
+    fn drop(&mut self) {
+        self.cleanup_instruction_file();
+    }
 }
 
 pub fn open(
@@ -178,19 +245,6 @@ pub fn open(
     let (args, env) = launch_args(config.agent)
         .ok_or_else(|| OpenError::Incompatible("this agent has no ACP entry point".into()))?;
     let label = crate::terminal::agent_display_name(config.agent).to_string();
-    let provider = Arc::new(AcpProvider {
-        label: label.clone(),
-        rpc: OnceLock::new(),
-        state: Mutex::new(AcpState {
-            instructions: if prompt_instructions(config.agent) {
-                config.instructions.clone()
-            } else {
-                String::new()
-            },
-            ..AcpState::default()
-        }),
-        sink: sink.clone(),
-    });
     let mut launch = config.launch.clone();
     launch.args.extend(args.iter().map(|arg| arg.to_string()));
     launch
@@ -200,14 +254,45 @@ pub fn open(
         env.iter()
             .map(|(key, value)| (key.to_string(), value.to_string())),
     );
-    if config.agent == AgentKind::Hermes && !config.instructions.trim().is_empty() {
-        launch
-            .env
-            .retain(|(key, _)| key != crate::terminal::HERMES_EPHEMERAL_SYSTEM_PROMPT_ENV);
-        launch.env.push((
-            crate::terminal::HERMES_EPHEMERAL_SYSTEM_PROMPT_ENV.to_string(),
-            config.instructions.clone(),
-        ));
+    let mut cli_instructions_attached = false;
+    let mut instruction_file = None;
+    if !config.instructions.trim().is_empty() {
+        match config.agent {
+            AgentKind::Hermes => {
+                // Keep passing HERMES_EPHEMERAL_SYSTEM_PROMPT for Hermes v0.19.x
+                // and future builds that forward `client_env` in ACP. Hermes v1.1.1's
+                // gateway daemon strips this env var and `acp_adapter` does not
+                // forward `client_env`, so leave `cli_instructions_attached` false
+                // so new Hermes v1.1.1 sessions still receive instructions via the
+                // tier-3 leading text block.
+                launch
+                    .env
+                    .retain(|(key, _)| key != crate::terminal::HERMES_EPHEMERAL_SYSTEM_PROMPT_ENV);
+                launch.env.push((
+                    crate::terminal::HERMES_EPHEMERAL_SYSTEM_PROMPT_ENV.to_string(),
+                    config.instructions.clone(),
+                ));
+            }
+            AgentKind::OpenCode => {
+                if let Ok(path) = write_opencode_instructions_file(&config.instructions) {
+                    let existing = launch
+                        .env
+                        .iter()
+                        .find(|(key, _)| key == OPENCODE_CONFIG_CONTENT_ENV)
+                        .map(|(_, value)| value.clone());
+                    let merged = merge_opencode_config_content(existing.as_deref(), &path);
+                    launch
+                        .env
+                        .retain(|(key, _)| key != OPENCODE_CONFIG_CONTENT_ENV);
+                    launch
+                        .env
+                        .push((OPENCODE_CONFIG_CONTENT_ENV.to_string(), merged));
+                    instruction_file = Some(path);
+                    cli_instructions_attached = true;
+                }
+            }
+            _ => {}
+        }
     }
     // DeepSeek Harness: name the permission mode explicitly so an inherited
     // DSH_PERMISSION_MODE never widens a Standard session. Full access is the
@@ -224,6 +309,13 @@ pub fn open(
             .to_string(),
         ));
     }
+    let provider = Arc::new(AcpProvider {
+        label: label.clone(),
+        rpc: OnceLock::new(),
+        state: Mutex::new(AcpState::default()),
+        sink: sink.clone(),
+        instruction_file: Mutex::new(instruction_file),
+    });
     let weak: Weak<AcpProvider> = Arc::downgrade(&provider);
     let on_incoming = Arc::new(move |incoming: Incoming| {
         if let Some(provider) = weak.upgrade() {
@@ -234,10 +326,15 @@ pub fn open(
         let sink = sink.clone();
         Box::new(move |reason: String| sink(ProviderEvent::Exited { reason }))
     };
-    let rpc = RpcProcess::spawn(&label, &launch, Framing::JsonRpc2, on_incoming, on_exit)
-        .map_err(OpenError::Failed)?;
+    let rpc = match RpcProcess::spawn(&label, &launch, Framing::JsonRpc2, on_incoming, on_exit) {
+        Ok(rpc) => rpc,
+        Err(error) => {
+            provider.cleanup_instruction_file();
+            return Err(OpenError::Failed(error));
+        }
+    };
     let _ = provider.rpc.set(rpc.clone());
-    match handshake(&provider, &rpc, &config, resume) {
+    match handshake(&provider, &rpc, &config, resume, cli_instructions_attached) {
         Ok((thread_id, model)) => Ok(Opened {
             provider,
             thread_id,
@@ -245,6 +342,7 @@ pub fn open(
         }),
         Err(error) => {
             let _ = rpc.shutdown(SHUTDOWN_GRACE);
+            provider.cleanup_instruction_file();
             Err(error)
         }
     }
@@ -267,6 +365,7 @@ fn handshake(
     rpc: &RpcProcess,
     config: &ProviderConfig,
     resume: Option<String>,
+    cli_instructions_attached: bool,
 ) -> Result<(String, Option<String>), OpenError> {
     let label = &provider.label;
     let initialized = rpc
@@ -305,6 +404,7 @@ fn handshake(
             }
         }
     };
+    let is_resumed = resume.is_some();
     let (session_id, session_result) = match resume {
         Some(session_id) => {
             let resumable = initialized
@@ -372,6 +472,15 @@ fn handshake(
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
         .or_else(|| (config.agent == AgentKind::Deepseek).then(|| "model".to_string()));
+    let instructions = if !is_resumed
+        && !append_system_prompt
+        && !cli_instructions_attached
+        && !config.instructions.trim().is_empty()
+    {
+        config.instructions.clone()
+    } else {
+        String::new()
+    };
     {
         let mut state = provider
             .state
@@ -379,6 +488,7 @@ fn handshake(
             .map_err(|_| OpenError::Failed("state unavailable".into()))?;
         state.session_id = session_id.clone();
         state.model_config_id = model_config_id.clone();
+        state.instructions = instructions;
     }
     let mut model = current_model(&session_result)
         .or_else(|| current_model(initialized.get("_meta").unwrap_or(&Value::Null)));
@@ -1115,10 +1225,12 @@ impl Provider for AcpProvider {
     }
 
     fn shutdown(&self) -> Result<(), String> {
-        match self.rpc.get() {
+        let result = match self.rpc.get() {
             Some(rpc) => rpc.shutdown(SHUTDOWN_GRACE),
             None => Ok(()),
-        }
+        };
+        self.cleanup_instruction_file();
+        result
     }
 
     fn is_alive(&self) -> bool {
