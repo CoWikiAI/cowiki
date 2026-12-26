@@ -4,7 +4,7 @@
 use super::contract::{AgentApproval, ApprovalKind, ToolKind, ToolStatus};
 use super::permissions::{
     classify_approval, codex_decision, codex_sandbox_policy, verify_codex_thread_policy,
-    CodexApproval, CODEX_APPROVAL_POLICY, CODEX_SANDBOX_MODE,
+    CodexApproval, CODEX_APPROVALS_REVIEWER, CODEX_APPROVAL_POLICY, CODEX_SANDBOX_MODE,
 };
 use super::provider::{
     EventSink, OpenError, Opened, Provider, ProviderConfig, ProviderEvent, TurnOutcome,
@@ -150,6 +150,7 @@ fn handshake(
     let mut params = json!({
         "cwd": cwd,
         "approvalPolicy": CODEX_APPROVAL_POLICY,
+        "approvalsReviewer": CODEX_APPROVALS_REVIEWER,
         "sandbox": CODEX_SANDBOX_MODE,
         "developerInstructions": config.instructions,
     });
@@ -786,6 +787,7 @@ impl Provider for CodexProvider {
             "input": [{"type": "text", "text": text, "text_elements": []}],
             "cwd": self.cwd.to_string_lossy(),
             "approvalPolicy": CODEX_APPROVAL_POLICY,
+            "approvalsReviewer": CODEX_APPROVALS_REVIEWER,
             "sandboxPolicy": codex_sandbox_policy(&self.cwd),
         });
         if let Some(model) = model {

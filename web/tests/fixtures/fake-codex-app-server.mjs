@@ -31,6 +31,7 @@ const threadResponse = (sandbox = { type: 'workspaceWrite', writableRoots: [cwd]
   modelProvider: 'openai',
   cwd,
   approvalPolicy: scenario === 'never-ask' ? 'never' : 'on-request',
+  approvalsReviewer: scenario === 'auto-review' ? 'auto_review' : 'user',
   sandbox: scenario === 'full-access' ? { type: 'dangerFullAccess' } : sandbox,
 });
 

@@ -4,7 +4,7 @@ use super::{
 };
 use git2::{Oid, Repository, Signature, StatusOptions};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -427,13 +427,16 @@ impl LocalEngine {
         .map_err(|error| error.to_string())
     }
 
-    fn change_worktree_path(&self, space_id: &str, change_id: &str) -> PathBuf {
+    pub(super) fn space_worktrees(&self, space_id: &str) -> PathBuf {
         self.metadata_dir
             .canonicalize()
             .unwrap_or_else(|_| self.metadata_dir.clone())
             .join("agent-worktrees")
             .join(space_id)
-            .join(change_id)
+    }
+
+    fn change_worktree_path(&self, space_id: &str, change_id: &str) -> PathBuf {
+        self.space_worktrees(space_id).join(change_id)
     }
 
     fn prepare_change_worktree_path(
@@ -494,6 +497,10 @@ impl LocalEngine {
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
+        }
+        // The Git refs keep review history available after the worktree is gone.
+        if let Ok(mut cache) = self.snapshot_cache.lock() {
+            cache.remove(&worktree_path);
         }
         match repo.find_worktree(&worktree_name(change_id)) {
             Ok(worktree) => worktree.prune(None).map_err(|error| error.to_string()),
@@ -688,17 +695,9 @@ fn snapshot_worktree(repo: &Repository, cache: &SnapshotCache) -> Result<Oid, St
     // not used to invalidate the raw-byte cache: on Windows a normal checkout
     // can rewrite every file's line endings and mtime, making status report
     // pages as modified although their bytes are back to the snapshot's.
-    let changed = repo
+    let statuses = repo
         .statuses(Some(&mut options))
-        .map_err(|error| error.to_string())?
-        .iter()
-        .filter_map(|status| {
-            status
-                .path()
-                .and_then(|path| safe_repo_path(path).ok())
-                .map(Path::to_path_buf)
-        })
-        .collect::<BTreeSet<_>>();
+        .map_err(|error| error.to_string())?;
     // This is a detached in-memory view of the repository's index. It is
     // deliberately never written, so staged user state remains byte-for-byte
     // untouched while libgit2 writes only new blob/tree objects.
@@ -706,12 +705,20 @@ fn snapshot_worktree(repo: &Repository, cache: &SnapshotCache) -> Result<Oid, St
     index
         .read_tree(&head_tree)
         .map_err(|error| error.to_string())?;
+    // Retain the original id and mode while visiting the index. Most hits
+    // already have exactly the right entry, so no index mutation is needed.
     let mut paths = index
         .iter()
-        .filter_map(|entry| String::from_utf8(entry.path).ok())
-        .filter_map(|path| safe_repo_path(&path).ok().map(Path::to_path_buf))
-        .collect::<BTreeSet<_>>();
-    paths.extend(changed);
+        .filter_map(|entry| {
+            let path = safe_repo_path(std::str::from_utf8(&entry.path).ok()?).ok()?;
+            Some((path.to_path_buf(), Some((entry.id, entry.mode))))
+        })
+        .collect::<BTreeMap<_, _>>();
+    for status in statuses.iter() {
+        if let Some(path) = status.path().and_then(|path| safe_repo_path(path).ok()) {
+            paths.entry(path.to_path_buf()).or_insert(None);
+        }
+    }
 
     let mut cache_guard = cache
         .lock()
@@ -721,61 +728,85 @@ fn snapshot_worktree(repo: &Repository, cache: &SnapshotCache) -> Result<Oid, St
     // read is treated as racy and read again: a same-size edit inside that
     // tick keeps both size and mtime.
     let racy_window = std::time::Duration::from_millis(50);
-    let mut seen = BTreeSet::new();
-    for relative in paths {
-        seen.insert(relative.clone());
+    entries.retain(|path, _| paths.contains_key(path));
+    for (relative, original) in paths {
         let full = root.join(&relative);
-        let Ok(metadata) = std::fs::symlink_metadata(&full) else {
-            let _ = index.remove_path(&relative);
-            entries.remove(&relative);
-            continue;
+        let metadata = match std::fs::symlink_metadata(&full) {
+            Ok(metadata) => metadata,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                // Adding a file in place of a directory can already have
+                // removed its former children from the in-memory index.
+                if original.is_some() && index.get_path(&relative, 0).is_some() {
+                    index
+                        .remove_path(&relative)
+                        .map_err(|error| error.to_string())?;
+                }
+                entries.remove(&relative);
+                continue;
+            }
+            Err(error) => return Err(format!("cannot inspect {}: {error}", relative.display())),
         };
-        if metadata.is_file() {
-            // Reuse the raw blob written last time while the file's stat
-            // fingerprint is unchanged and it was not racy when recorded. The
-            // blob represents the filesystem bytes, not the HEAD blob (which
-            // may be normalized), so an untouched page keeps its raw bytes
-            // without being read or hashed again.
-            let modified = metadata.modified().ok();
-            let fingerprint_matches = entries.get(&relative).is_some_and(|cached| {
-                cached.size == metadata.len()
-                    && cached.modified == modified
-                    && index.get_path(&relative, 0).is_some()
-                    && modified.is_some_and(|modified| {
-                        cached
-                            .recorded_at
-                            .duration_since(modified)
-                            .is_ok_and(|age| age >= racy_window)
-                    })
-            });
-            if fingerprint_matches {
-                if let Some(cached) = entries.get(&relative) {
+        if !metadata.is_file() {
+            entries.remove(&relative);
+            add_worktree_bytes_to_index(repo, &mut index, root, &relative)?;
+            continue;
+        }
+        let modified = metadata.modified().ok();
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
+        };
+        if let (Some((id, mode)), Some(cached)) = (original, entries.get(&relative)) {
+            let matches = cached.size == metadata.len()
+                && cached.mode == mode
+                && cached.modified == modified
+                && modified.is_some_and(|modified| {
+                    cached
+                        .recorded_at
+                        .duration_since(modified)
+                        .is_ok_and(|age| age >= racy_window)
+                });
+            #[cfg(unix)]
+            let matches = matches && cached.identity == identity;
+            #[cfg(windows)]
+            let matches = matches && cached.created == metadata.created().ok();
+            if matches {
+                // Git's clean filters can normalize line endings. In that case
+                // the cached raw bytes still take precedence over HEAD.
+                if id != cached.blob {
                     let mut entry = index
                         .get_path(&relative, 0)
                         .ok_or("snapshot entry is missing")?;
                     entry.id = cached.blob;
                     index.add(&entry).map_err(|error| error.to_string())?;
-                    continue;
                 }
+                continue;
             }
-            add_worktree_bytes_to_index(repo, &mut index, root, &relative)?;
-            if let Some(entry) = index.get_path(&relative, 0) {
-                entries.insert(
-                    relative,
-                    CachedSnapshotFile {
-                        blob: entry.id,
-                        size: metadata.len(),
-                        modified,
-                        recorded_at: std::time::SystemTime::now(),
-                    },
-                );
-            }
-        } else {
-            entries.remove(&relative);
-            add_worktree_bytes_to_index(repo, &mut index, root, &relative)?;
+        }
+        add_worktree_bytes_to_index(repo, &mut index, root, &relative)?;
+        if let Some(entry) = index.get_path(&relative, 0) {
+            entries.insert(
+                relative,
+                CachedSnapshotFile {
+                    blob: entry.id,
+                    mode: entry.mode,
+                    size: metadata.len(),
+                    modified,
+                    #[cfg(unix)]
+                    identity,
+                    #[cfg(windows)]
+                    created: metadata.created().ok(),
+                    recorded_at: std::time::SystemTime::now(),
+                },
+            );
         }
     }
-    entries.retain(|path, _| seen.contains(path));
     index.write_tree().map_err(|error| error.to_string())
 }
 

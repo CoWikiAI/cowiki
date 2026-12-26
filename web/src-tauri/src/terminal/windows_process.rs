@@ -286,7 +286,7 @@ mod tests {
         );
         let output = std::process::Command::new(invocation.program)
             .args(invocation.arguments)
-            .args(launch.arguments())
+            .args(&launch.arguments)
             .output()
             .unwrap();
         assert!(
@@ -295,7 +295,7 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         let actual: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(actual, launch.arguments());
+        assert_eq!(actual, launch.arguments);
         assert!(actual.last().unwrap().ends_with(task));
         let config: serde_json::Value = serde_json::from_str(&actual[1]).unwrap();
         assert_eq!(

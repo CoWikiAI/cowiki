@@ -1,9 +1,9 @@
 //! The environment an Agent CLI gets when CoWiki starts it directly.
 //!
-//! A desktop app launched from Finder has a minimal PATH, while the terminal
-//! integration ran agents through the user's login shell. Native sessions
-//! keep that behaviour without a shell between CoWiki and the CLI: the login
-//! shell's environment is captured once and then passed to a fixed argv.
+//! A desktop app launched from Finder has a minimal PATH. Capture the login
+//! shell's environment once, filter it and use fixed argv for both native and
+//! terminal sessions. Starting another login shell could restore credentials
+//! from its startup files.
 //!
 //! Windows has no login shell to probe: the app inherits the environment of
 //! the process that started it and `augment_path` appends the usual install
@@ -19,24 +19,52 @@ use std::time::Duration;
 #[cfg(any(not(windows), test))]
 const MARKER: &str = "__COWIKI_AGENT_ENV__";
 
-static LOGIN_ENVIRONMENT: OnceLock<Vec<(String, String)>> = OnceLock::new();
+static LOGIN_ENVIRONMENT: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+
+pub(crate) fn is_cowiki_variable(key: &str) -> bool {
+    key.split_once('_')
+        .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case("COWIKI"))
+}
+
+fn filter_environment(environment: &mut BTreeMap<String, String>, profile: Option<String>) {
+    // Keep the CLI's own credentials. CoWiki Cloud, embedding keys and
+    // internal overrides have no role in local Agent sessions.
+    environment.retain(|key, _| !is_cowiki_variable(key));
+    // Read-only MCP must use the same profile as the desktop process.
+    if let Some(home) = profile {
+        environment.insert("COWIKI_HOME".into(), home);
+    }
+}
+
+pub(crate) fn terminal_environment() -> &'static BTreeMap<String, String> {
+    LOGIN_ENVIRONMENT.get_or_init(|| {
+        let mut environment = capture_login_environment().unwrap_or_else(|| {
+            std::env::vars_os()
+                .filter_map(|(key, value)| {
+                    let key = key.into_string().ok()?;
+                    // A Windows "Path" would overwrite the augmented "PATH"
+                    // when the command builder applies case-insensitive keys.
+                    let key = if cfg!(windows) && key.eq_ignore_ascii_case("PATH") {
+                        "PATH".into()
+                    } else {
+                        key
+                    };
+                    Some((key, value.into_string().ok()?))
+                })
+                .collect()
+        });
+        filter_environment(&mut environment, std::env::var("COWIKI_HOME").ok());
+        augment_path(&mut environment);
+        environment
+    })
+}
 
 pub fn agent_environment() -> Vec<(String, String)> {
-    LOGIN_ENVIRONMENT
-        .get_or_init(|| {
-            let mut environment = capture_login_environment()
-                .unwrap_or_else(|| std::env::vars().collect::<BTreeMap<_, _>>());
-            augment_path(&mut environment);
-            // Plain output for everything the agent runs on CoWiki's behalf.
-            environment.insert("NO_COLOR".into(), "1".into());
-            environment
-                .entry("TERM".into())
-                .or_insert_with(|| "dumb".into());
-            // CoWiki's own variables never leak into the agent.
-            environment.retain(|key, _| !key.starts_with("COWIKI_AGENT_"));
-            environment.into_iter().collect()
-        })
-        .clone()
+    let mut environment = terminal_environment().clone();
+    // Only non-interactive sessions and probes need plain output.
+    environment.insert("NO_COLOR".into(), "1".into());
+    environment.insert("TERM".into(), "dumb".into());
+    environment.into_iter().collect()
 }
 
 fn capture_login_environment() -> Option<BTreeMap<String, String>> {
@@ -93,6 +121,29 @@ fn augment_path(environment: &mut BTreeMap<String, String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agents_only_receive_the_desktop_profile_from_cowiki() {
+        let mut environment = BTreeMap::from([
+            ("PATH".into(), "/custom/bin".into()),
+            ("OPENAI_API_KEY".into(), "provider".into()),
+            ("ANTHROPIC_API_KEY".into(), "provider".into()),
+            ("COWIKI_HOME".into(), "/shell-profile".into()),
+            ("COWIKI_AGENT_PROMPT".into(), "stale".into()),
+            ("COWIKI_API_KEY".into(), "desktop".into()),
+            ("CoWiki_Cloud_Token".into(), "desktop".into()),
+            ("COWIKI_EMBEDDER_API_KEY".into(), "desktop".into()),
+            ("COWIKI_EMBEDDING_API_KEY".into(), "desktop".into()),
+        ]);
+        filter_environment(&mut environment, Some("/app-profile".into()));
+        assert_eq!(environment.len(), 4);
+        assert_eq!(environment["PATH"], "/custom/bin");
+        assert_eq!(environment["OPENAI_API_KEY"], "provider");
+        assert_eq!(environment["ANTHROPIC_API_KEY"], "provider");
+        assert_eq!(environment["COWIKI_HOME"], "/app-profile");
+        filter_environment(&mut environment, None);
+        assert!(!environment.contains_key("COWIKI_HOME"));
+    }
 
     #[test]
     fn parses_only_the_environment_after_the_marker() {

@@ -26,7 +26,7 @@ test('DeepSeek Harness has no terminal entry point', () => {
 
   assert.match(terminal, /Self::Deepseek => "dsh"/);
   assert.match(terminal, /matches!\(agent, AgentKind::Kimi \| AgentKind::Deepseek\)/);
-  assert.match(terminal, /AgentKind::Deepseek => AgentLaunchCommand::new\(agent_executable, &\[\], Vec::new\(\)\)/);
+  assert.match(terminal, /validate_terminal_agent\(request\.agent\)\?/);
   // The terminal contract still knows its display name/command for settings
   // and legacy terminal data, but DSH has no interactive CLI to start.
   assert.match(contract, /export function agentDisplayName\(agent: AgentKind\)/);

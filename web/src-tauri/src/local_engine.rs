@@ -398,8 +398,14 @@ pub struct LocalEngine {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CachedSnapshotFile {
     blob: Oid,
+    mode: u32,
     size: u64,
     modified: Option<std::time::SystemTime>,
+    // A replacement can preserve both the file length and the mtime.
+    #[cfg(unix)]
+    identity: (u64, i64, i64),
+    #[cfg(windows)]
+    created: Option<std::time::SystemTime>,
     /// When the bytes were read. A file written within a timestamp tick of
     /// this moment is treated as racy and re-read (same-tick edits can keep
     /// both size and mtime).
@@ -861,7 +867,8 @@ impl LocalEngine {
             states.remove(slug);
         }
         if let Ok(mut cache) = self.snapshot_cache.lock() {
-            cache.remove(&space.local_path);
+            let worktrees = self.space_worktrees(&space.id);
+            cache.retain(|path, _| path != &space.local_path && !path.starts_with(&worktrees));
         }
         Ok(())
     }
@@ -6284,6 +6291,10 @@ mod tests {
         assert_eq!(listed[0].status, "merged");
         assert!(listed[0].diffs.iter().any(|diff| diff.path == "agent.md"));
         assert!(!change.worktree_path.exists());
+        let cache = engine.snapshot_cache.lock().unwrap();
+        assert!(!cache.contains_key(&change.worktree_path));
+        assert!(cache.contains_key(&space.local_path));
+        drop(cache);
         assert!(engine
             .agent_change_worktree(&space.slug, &change.id)
             .is_err());
@@ -6313,6 +6324,10 @@ mod tests {
         assert_eq!(listed[0].status, "discarded");
         assert!(listed[0].diffs.iter().any(|diff| diff.path == "agent.md"));
         assert!(!change.worktree_path.exists());
+        let cache = engine.snapshot_cache.lock().unwrap();
+        assert!(!cache.contains_key(&change.worktree_path));
+        assert!(cache.contains_key(&space.local_path));
+        drop(cache);
         assert!(engine
             .agent_change_worktree(&space.slug, &change.id)
             .is_err());
@@ -7983,6 +7998,57 @@ mod tests {
         assert_eq!(untouched_bytes, untouched_raw);
         assert_eq!(page_bytes, after.as_bytes());
         assert_ne!(new_page_id, old_page_id);
+    }
+
+    #[test]
+    fn removing_a_space_evicts_its_draft_and_open_worktrees_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let create = |slug: &str| {
+            let folder = temp.path().join(slug);
+            std::fs::create_dir_all(&folder).unwrap();
+            let space = engine.add_space(slug, slug, &folder).unwrap();
+            let change = engine.create_agent_change(slug, "Codex").unwrap();
+            (space.local_path, change.worktree_path)
+        };
+        let (first, first_tree) = create("first");
+        let (second, second_tree) = create("second");
+        assert_eq!(engine.snapshot_cache.lock().unwrap().len(), 4);
+        engine.remove_space("first").unwrap();
+        let cache = engine.snapshot_cache.lock().unwrap();
+        assert!(!cache.contains_key(&first));
+        assert!(!cache.contains_key(&first_tree));
+        assert!(cache.contains_key(&second));
+        assert!(cache.contains_key(&second_tree));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_refresh_captures_replacement_with_preserved_size_and_mtime() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+        let change = engine.create_agent_change(&space.slug, "Codex").unwrap();
+        let page = change.worktree_path.join("page.md");
+        let mtime = std::time::SystemTime::now() - Duration::from_secs(60);
+        let replace = |text: &[u8]| {
+            let tmp = change.worktree_path.join("replacement");
+            std::fs::write(&tmp, text).unwrap();
+            std::fs::File::open(&tmp)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+            std::fs::rename(tmp, &page).unwrap();
+        };
+        let branch = format!("refs/heads/agent/{}", change.id);
+        let repo = repo_for(&folder);
+        for text in [b"# Before\n", b"# After!\n"] {
+            replace(text);
+            engine.list_agent_changes(&space.slug).unwrap();
+            assert_eq!(agent_change_blob(&repo, &branch, "page.md").1, text);
+        }
     }
 
     fn repo_for(folder: &std::path::Path) -> Repository {

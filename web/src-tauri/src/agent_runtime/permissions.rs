@@ -6,7 +6,8 @@
 //! approval allows one action.
 
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexApproval {
@@ -39,9 +40,10 @@ pub fn codex_decision(kind: CodexApproval, allow: bool) -> Value {
 
 /// Thread-level policy: ask before anything the sandbox does not allow.
 pub const CODEX_APPROVAL_POLICY: &str = "on-request";
+pub const CODEX_APPROVALS_REVIEWER: &str = "user";
 pub const CODEX_SANDBOX_MODE: &str = "workspace-write";
 
-/// Turn-level sandbox: write only the session directory, no network.
+/// The turn may write to the session and standard temporary directories.
 pub fn codex_sandbox_policy(cwd: &Path) -> Value {
     json!({
         "type": "workspaceWrite",
@@ -56,49 +58,72 @@ pub fn codex_sandbox_policy(cwd: &Path) -> Value {
 /// `config.toml` was applied. Anything wider than workspace-write without
 /// network, or an approval policy that never asks, refuses the session.
 pub fn verify_codex_thread_policy(response: &Value, cwd: &Path) -> Result<(), String> {
-    let approval = response.get("approvalPolicy");
-    if approval.and_then(Value::as_str) == Some("never") {
-        return Err(
+    match response.get("approvalPolicy").and_then(Value::as_str) {
+        Some(CODEX_APPROVAL_POLICY | "untrusted") => {}
+        Some("never") => return Err(
             "Codex is configured to never ask for approval (approval_policy = \"never\"). CoWiki will not start it with that setting."
                 .to_string(),
-        );
+        ),
+        _ => return Err("Codex did not confirm a supported approval policy".into()),
+    }
+    // Older CLIs have no reviewer field. Newer versions can route an
+    // on-request prompt to an automatic reviewer instead of the user.
+    if response
+        .get("approvalsReviewer")
+        .is_some_and(|reviewer| reviewer.as_str() != Some(CODEX_APPROVALS_REVIEWER))
+    {
+        return Err("CoWiki needs Codex to send approval requests to the user".into());
     }
     let sandbox = response
         .get("sandbox")
         .ok_or_else(|| "Codex did not report its sandbox".to_string())?;
-    match sandbox.get("type").and_then(Value::as_str) {
-        Some("readOnly") => Ok(()),
-        Some("workspaceWrite") => {
-            if sandbox.get("networkAccess").and_then(Value::as_bool) == Some(true) {
-                return Err(
-                    "Codex is configured with network access in its sandbox. CoWiki runs Agents without network access."
-                        .to_string(),
-                );
-            }
-            let roots = sandbox
-                .get("writableRoots")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for root in roots {
-                let Some(root) = root.as_str() else { continue };
-                if !is_allowed_writable_root(Path::new(root), cwd) {
-                    return Err(format!(
-                        "Codex is configured to write outside this Space ({root}). Remove that writable root to use it in CoWiki."
-                    ));
-                }
-            }
-            Ok(())
-        }
-        Some(other) => Err(format!(
+    let writable = match sandbox.get("type").and_then(Value::as_str) {
+        Some("readOnly") => false,
+        Some("workspaceWrite") => true,
+        Some(other) => return Err(format!(
             "Codex is configured with the {other} sandbox. CoWiki only runs Agents in a workspace-write sandbox."
         )),
-        None => Err("Codex reported an unknown sandbox".to_string()),
+        None => return Err("Codex reported an unknown sandbox".to_string()),
+    };
+    if sandbox.get("networkAccess").and_then(Value::as_bool) != Some(false) {
+        return Err("Codex did not confirm that sandbox network access is disabled".into());
     }
+    let cwd = cwd
+        .canonicalize()
+        .map_err(|_| "CoWiki could not resolve the Space directory")?;
+    if let Some(reported) = response.get("cwd") {
+        let reported = reported
+            .as_str()
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .and_then(|path| path.canonicalize().ok());
+        if reported.as_ref() != Some(&cwd) {
+            return Err("Codex reported a different working directory for this Space".into());
+        }
+    }
+    if writable {
+        let roots = sandbox
+            .get("writableRoots")
+            .and_then(Value::as_array)
+            .ok_or("Codex did not report its writable roots")?;
+        for root in roots {
+            let root = root
+                .as_str()
+                .ok_or("Codex reported an invalid writable root")?;
+            if !is_allowed_writable_root(Path::new(root), &cwd) {
+                return Err(format!(
+                    "Codex is configured to write outside this Space ({root}). Remove that writable root to use it in CoWiki."
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn is_allowed_writable_root(root: &Path, cwd: &Path) -> bool {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let Some(root) = existing_ancestor(root) else {
+        return false;
+    };
     if root.starts_with(cwd) {
         return true;
     }
@@ -109,19 +134,24 @@ fn is_allowed_writable_root(root: &Path, cwd: &Path) -> bool {
 
 fn temporary_roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("/tmp"), PathBuf::from("/private/tmp")];
-    let temporary = std::env::temp_dir();
-    roots.push(temporary.canonicalize().unwrap_or(temporary));
+    if let Ok(temporary) = std::env::temp_dir().canonicalize() {
+        roots.push(temporary);
+    }
     roots
 }
 
 /// ACP permission options CoWiki can pick for a one-time decision.
 pub fn acp_option(options: &[Value], allow: bool) -> Option<String> {
     let wanted = if allow { "allow_once" } else { "reject_once" };
-    options
+    let id = options
         .iter()
         .find(|option| option.get("kind").and_then(Value::as_str) == Some(wanted))
-        .and_then(|option| option.get("optionId").and_then(Value::as_str))
-        .map(ToOwned::to_owned)
+        .and_then(|option| option.get("optionId").and_then(Value::as_str))?;
+    // Only the ID goes back to the agent. It must identify exactly one option.
+    let matches = options
+        .iter()
+        .filter(|option| option.get("optionId").and_then(Value::as_str) == Some(id));
+    (!id.trim().is_empty() && matches.count() == 1).then(|| id.to_owned())
 }
 
 /// Claude Code runs in `acceptEdits`: file edits inside its working
@@ -150,7 +180,9 @@ pub fn claude_file_target(tool_name: &str, input: &Value) -> Option<Option<Strin
 /// points out of the Space, `..`, or `/tmp` vs `/private/tmp` cannot cross
 /// the boundary.
 pub fn inside_workspace(path: &str, cwd: &Path) -> bool {
-    use std::path::Component;
+    if path.is_empty() {
+        return false;
+    }
     let Ok(root) = cwd.canonicalize() else {
         return false;
     };
@@ -160,30 +192,28 @@ pub fn inside_workspace(path: &str, cwd: &Path) -> bool {
     } else {
         cwd.join(candidate)
     };
-    if candidate
-        .components()
-        .any(|component| matches!(component, Component::ParentDir))
-    {
-        return false;
+    existing_ancestor(&candidate).is_some_and(|resolved| resolved.starts_with(root))
+}
+
+/// Only skip genuinely missing names. A dangling symlink is an existing
+/// entry whose target cannot be resolved, so it must stop the walk.
+fn existing_ancestor(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return None;
     }
-    let mut existing = candidate.as_path();
-    let mut rest = Vec::new();
-    loop {
-        if let Ok(resolved) = existing.canonicalize() {
-            let mut full = resolved;
-            for part in rest.iter().rev() {
-                full.push(part);
+    // A trailing separator would cause even symlink_metadata to follow the link.
+    let path = path.components().as_path();
+    for ancestor in path.ancestors() {
+        match ancestor.symlink_metadata() {
+            Ok(_) => {
+                let resolved = ancestor.canonicalize().ok()?;
+                return (ancestor == path || resolved.is_dir()).then_some(resolved);
             }
-            return full.starts_with(&root);
-        }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_os_string());
-                existing = parent;
-            }
-            _ => return false,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return None,
         }
     }
+    None
 }
 
 #[cfg(test)]
@@ -222,7 +252,8 @@ mod tests {
 
     #[test]
     fn local_config_cannot_widen_the_boundary() {
-        let cwd = std::env::temp_dir().canonicalize().unwrap().join("space");
+        let space = tempfile::tempdir().unwrap();
+        let cwd = space.path().canonicalize().unwrap();
         let ok = json!({"approvalPolicy": "on-request", "sandbox": {"type": "workspaceWrite", "writableRoots": [cwd.to_string_lossy()], "networkAccess": false}});
         assert!(verify_codex_thread_policy(&ok, &cwd).is_ok());
         let full = json!({"approvalPolicy": "on-request", "sandbox": {"type": "dangerFullAccess"}});
@@ -233,6 +264,56 @@ mod tests {
         assert!(verify_codex_thread_policy(&network, &cwd).is_err());
         let outside = json!({"approvalPolicy": "on-request", "sandbox": {"type": "workspaceWrite", "writableRoots": ["/Users"], "networkAccess": false}});
         assert!(verify_codex_thread_policy(&outside, &cwd).is_err());
+    }
+
+    #[test]
+    fn codex_asks_the_user_even_for_read_only_sessions() {
+        let space = tempfile::tempdir().unwrap();
+        let cwd = space.path();
+        let ok = json!({
+            "cwd": cwd,
+            "approvalPolicy": "untrusted",
+            "approvalsReviewer": "user",
+            "sandbox": {"type": "readOnly", "networkAccess": false}
+        });
+        assert!(verify_codex_thread_policy(&ok, cwd).is_ok());
+        for reviewer in ["auto_review", "guardian_subagent", "unknown"] {
+            let mut auto = ok.clone();
+            auto["approvalsReviewer"] = json!(reviewer);
+            assert!(verify_codex_thread_policy(&auto, cwd).is_err());
+        }
+        let mut network = ok.clone();
+        network["sandbox"]["networkAccess"] = json!(true);
+        assert!(verify_codex_thread_policy(&network, cwd).is_err());
+        let mut other = ok;
+        other["cwd"] = json!(cwd.parent());
+        assert!(verify_codex_thread_policy(&other, cwd).is_err());
+    }
+
+    #[test]
+    fn codex_requires_a_verifiable_policy_and_writable_roots() {
+        let space = tempfile::tempdir().unwrap();
+        let cwd = space.path();
+        let ok = json!({"approvalPolicy": "on-request", "sandbox": codex_sandbox_policy(cwd)});
+        // Older app servers do not report a reviewer.
+        assert!(verify_codex_thread_policy(&ok, cwd).is_ok());
+        let mut missing = ok.clone();
+        missing.as_object_mut().unwrap().remove("approvalPolicy");
+        assert!(verify_codex_thread_policy(&missing, cwd).is_err());
+        let mut malformed = ok.clone();
+        malformed["sandbox"]["networkAccess"] = json!("false");
+        assert!(verify_codex_thread_policy(&malformed, cwd).is_err());
+        for roots in [
+            json!(null),
+            json!("."),
+            json!([1]),
+            json!(["relative"]),
+            json!([cwd.join("../missing")]),
+        ] {
+            let mut invalid = ok.clone();
+            invalid["sandbox"]["writableRoots"] = roots;
+            assert!(verify_codex_thread_policy(&invalid, cwd).is_err());
+        }
     }
 
     #[test]
@@ -248,6 +329,49 @@ mod tests {
     }
 
     #[test]
+    fn acp_never_selects_an_ambiguous_or_empty_option_id() {
+        for (allow, kind) in [(true, "allow_once"), (false, "reject_once")] {
+            let options = [
+                json!({"optionId": "shared", "kind": kind}),
+                json!({"optionId": "shared", "kind": "allow_always"}),
+            ];
+            assert_eq!(acp_option(&options, allow), None);
+            assert_eq!(
+                acp_option(&[json!({"optionId": " ", "kind": kind})], allow),
+                None
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_files_are_allowed_but_unresolvable_links_are_not() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let space = temp.path().canonicalize().unwrap().join("space");
+        std::fs::create_dir_all(space.join("notes")).unwrap();
+        symlink("notes", space.join("alias")).unwrap();
+        symlink("../absent", space.join("dangling")).unwrap();
+        symlink("loop", space.join("loop")).unwrap();
+        assert!(inside_workspace("alias/new/entry.md", &space));
+        assert!(is_allowed_writable_root(&space.join("alias/new"), &space));
+        for name in [
+            "dangling",
+            "dangling/",
+            "dangling/new.md",
+            "loop",
+            "loop/new.md",
+        ] {
+            assert!(!inside_workspace(name, &space), "{name}");
+            assert!(
+                !is_allowed_writable_root(&space.join(name), &space),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn claude_file_writes_stay_inside_the_workspace() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -255,7 +379,12 @@ mod tests {
         let outside = root.join("outside");
         std::fs::create_dir_all(space.join("notes")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(space.join("file.md"), "").unwrap();
         let inside = |path: &str| inside_workspace(path, &space);
+        assert!(inside("file.md"));
+        assert!(!inside(""));
+        assert!(!inside("file.md/child"));
+        assert!(!inside("invalid\0name"));
         assert!(inside(space.join("a.md").to_str().unwrap()));
         assert!(inside(space.join("new/dir/b.md").to_str().unwrap()));
         assert!(inside("notes/c.md"));
