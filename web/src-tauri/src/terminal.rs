@@ -45,6 +45,7 @@ pub enum AgentKind {
     Cursor,
     Kimi,
     Deepseek,
+    Copilot,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -78,6 +79,7 @@ impl AgentKind {
             Self::Kimi => "kimi",
             // DeepSeek Harness ships its `dsh` launcher under this name.
             Self::Deepseek => "dsh",
+            Self::Copilot => "copilot",
         }
     }
 }
@@ -786,6 +788,9 @@ fn build_agent_command(
         // DeepSeek Harness exposes only an ACP server and a GUI; it has no
         // interactive TUI profile, so it runs in the Agent sidebar only.
         AgentKind::Deepseek => AgentLaunchCommand::new(agent_executable, &[], Vec::new()),
+        // `validate_terminal_agent` refuses Copilot before this point:
+        // CoWiki drives it over ACP in the Agent sidebar.
+        AgentKind::Copilot => AgentLaunchCommand::new(agent_executable, &[], Vec::new()),
     }
 }
 
@@ -907,6 +912,7 @@ pub(crate) fn agent_display_name(agent: AgentKind) -> &'static str {
         AgentKind::Cursor => "Cursor",
         AgentKind::Kimi => "Kimi",
         AgentKind::Deepseek => "DeepSeek Harness",
+        AgentKind::Copilot => "GitHub Copilot CLI",
     }
 }
 
@@ -1590,10 +1596,13 @@ fn validate_initial_command(agent: AgentKind, initial_command: Option<&str>) -> 
 }
 
 /// Every terminal Agent starts with CoWiki's Space protocol; Kimi has no way
-/// to take it at launch, and DeepSeek Harness has no terminal profile, so they
-/// run only in the Agent sidebar.
+/// to take it at launch, DeepSeek Harness has no terminal profile, and Copilot
+/// is driven over ACP in the sidebar, so they run only there.
 fn validate_terminal_agent(agent: AgentKind) -> Result<(), String> {
-    if matches!(agent, AgentKind::Kimi | AgentKind::Deepseek) {
+    if matches!(
+        agent,
+        AgentKind::Kimi | AgentKind::Deepseek | AgentKind::Copilot
+    ) {
         return Err(format!(
             "{} runs in the Agent sidebar only",
             agent_display_name(agent)
@@ -1694,8 +1703,10 @@ mod tests {
         assert!(validate_initial_command(AgentKind::Cursor, Some("cursor-agent")).is_ok());
         assert!(validate_initial_command(AgentKind::Cursor, Some("agent")).is_err());
         assert!(validate_initial_command(AgentKind::Kimi, Some("kimi")).is_ok());
+        assert!(validate_initial_command(AgentKind::Copilot, Some("copilot")).is_ok());
         assert!(validate_terminal_agent(AgentKind::Cursor).is_ok());
         assert!(validate_terminal_agent(AgentKind::Kimi).is_err());
+        assert!(validate_terminal_agent(AgentKind::Copilot).is_err());
         assert!(validate_initial_command(AgentKind::Codex, Some("rm -rf ~")).is_err());
     }
 
@@ -1985,6 +1996,7 @@ mod tests {
             AgentKind::Hermes,
             AgentKind::Cursor,
             AgentKind::Kimi,
+            AgentKind::Copilot,
         ] {
             let launch = build_agent_command(
                 agent,
@@ -1998,7 +2010,7 @@ mod tests {
             let arguments = launch.arguments();
             match agent {
                 AgentKind::Hermes => assert_eq!(arguments, ["chat"]),
-                AgentKind::Kimi => assert!(arguments.is_empty()),
+                AgentKind::Kimi | AgentKind::Copilot => assert!(arguments.is_empty()),
                 _ => assert!(arguments.last().unwrap().ends_with(task)),
             }
             if agent == AgentKind::Claude {

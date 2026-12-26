@@ -155,6 +155,28 @@ lines.on('line', async (line) => {
           }],
         } });
       }
+      if (scenario === 'copilot-auth') {
+        // Shaped like `copilot --acp` (GitHub Copilot CLI 1.0.129): terminal
+        // auth is described by `_meta.terminal-auth` without a top-level type.
+        return send({ id, result: {
+          protocolVersion: 1,
+          agentCapabilities: {
+            auth: { logout: {} },
+            loadSession: true,
+            mcpCapabilities: { http: true, sse: true },
+            promptCapabilities: { image: true, audio: false, embeddedContext: true },
+            sessionCapabilities: { close: {}, list: {} },
+          },
+          agentInfo: { name: 'Copilot', title: 'Copilot', version: '1.0.129' },
+          authMethods: [{
+            id: 'copilot-login',
+            name: 'Log in with Copilot CLI',
+            description: 'Run `copilot login` in the terminal',
+            _meta: { 'terminal-auth': { command: 'copilot', args: ['login'], label: 'Copilot Login' } },
+          }],
+          _meta: { steering: { supported: true }, 'github.com/copilot': { approveReadOnlyShellCommands: false } },
+        } });
+      }
       return send({ id, result: {
         protocolVersion: scenario === 'old-protocol' ? 0 : 1,
         agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
@@ -162,7 +184,7 @@ lines.on('line', async (line) => {
         _meta: { modelState: { currentModelId: 'fake-model' } },
       } });
     case 'session/new':
-      if (scenario === 'auth' || scenario === 'antigravity-signed-out' || scenario === 'terminal-auth-signed-out') {
+      if (scenario === 'auth' || scenario === 'antigravity-signed-out' || scenario === 'terminal-auth-signed-out' || scenario === 'copilot-auth') {
         return send({ id, error: { code: -32000, message: 'Authentication required', data: 'no auth method id provided' } });
       }
       if (process.env.HERMES_EPHEMERAL_SYSTEM_PROMPT) {

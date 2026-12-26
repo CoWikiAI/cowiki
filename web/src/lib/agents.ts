@@ -1,4 +1,4 @@
-export type AgentKind = 'codex' | 'claude' | 'deepseek' | 'grok' | 'antigravity' | 'opencode' | 'hermes' | 'cursor' | 'kimi';
+export type AgentKind = 'codex' | 'claude' | 'deepseek' | 'grok' | 'antigravity' | 'opencode' | 'hermes' | 'cursor' | 'kimi' | 'copilot';
 
 type AgentDefinition = {
   displayName: string;
@@ -18,6 +18,7 @@ export const SUPPORTED_AGENTS: readonly AgentKind[] = [
   'hermes',
   'cursor',
   'kimi',
+  'copilot',
 ];
 
 const AGENT_DEFINITIONS: Record<AgentKind, AgentDefinition> = {
@@ -30,6 +31,7 @@ const AGENT_DEFINITIONS: Record<AgentKind, AgentDefinition> = {
   hermes: { displayName: 'Hermes Agent', providerName: 'Nous Research', command: 'hermes', isolated: false },
   cursor: { displayName: 'Cursor', providerName: 'Cursor', command: 'cursor-agent', isolated: false },
   kimi: { displayName: 'Kimi', providerName: 'Moonshot', command: 'kimi', isolated: false },
+  copilot: { displayName: 'GitHub Copilot CLI', providerName: 'GitHub', command: 'copilot', isolated: false },
 };
 
 export function isAgentKind(value: unknown): value is AgentKind {
