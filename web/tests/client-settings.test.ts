@@ -27,7 +27,7 @@ test('client settings default to Codex and persist the selected agent', () => {
   saveClientSettings(storage, { defaultAgent: 'claude' });
   assert.deepEqual(loadClientSettings(storage), { defaultAgent: 'claude' });
 
-  for (const defaultAgent of ['grok', 'antigravity', 'opencode', 'hermes', 'deepseek'] as const) {
+  for (const defaultAgent of ['grok', 'antigravity', 'opencode', 'hermes', 'deepseek', 'doubao'] as const) {
     saveClientSettings(storage, { defaultAgent });
     assert.deepEqual(loadClientSettings(storage), { defaultAgent });
   }

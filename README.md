@@ -122,6 +122,8 @@ Agent because DSH Desktop has no TUI profile. A per-session, high-risk **Full
 access** opt-in (DSH `danger-full-access`, unlocking the Current Draft) is only
 available after an explicit risk acknowledgment; see
 [docs/deepseek-harness.md](docs/deepseek-harness.md).
+**Doubao CLI** works in the sidebar over ACP once the Doubao CLI is installed
+and signed in; see [docs/doubao-cli.md](docs/doubao-cli.md).
 
 ## Roadmap
 
