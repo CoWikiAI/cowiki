@@ -282,8 +282,10 @@ fn codex_streams_two_turns_on_one_thread() {
     assert_eq!(harness.sent("turn/start").len(), 2);
     let start = &harness.sent("thread/start")[0]["params"];
     assert_eq!(start["approvalPolicy"], "on-request");
+    assert_eq!(start["approvalsReviewer"], "user");
     assert_eq!(start["sandbox"], "workspace-write");
     let turn = &harness.sent("turn/start")[0]["params"];
+    assert_eq!(turn["approvalsReviewer"], "user");
     assert_eq!(turn["sandboxPolicy"]["networkAccess"], false);
     assert_eq!(
         turn["sandboxPolicy"]["writableRoots"][0],
@@ -533,7 +535,7 @@ fn codex_signed_out_is_reported_without_a_terminal() {
 
 #[test]
 fn codex_local_config_cannot_widen_permissions() {
-    for scenario in ["full-access", "never-ask"] {
+    for scenario in ["full-access", "never-ask", "auto-review"] {
         let harness = Harness::new(scenario);
         let id = harness.create(AgentKind::Codex, AgentMode::Live, None);
         harness.runtime.send(&id, "hello").unwrap();
@@ -846,6 +848,10 @@ fn restart_interrupts_running_work_and_resume_reuses_the_thread() {
     let resumed = harness.settled(&id);
     assert_eq!(resumed.status, AgentStatus::Idle);
     assert_eq!(harness.sent("thread/resume").len(), 1);
+    assert_eq!(
+        harness.sent("thread/resume")[0]["params"]["approvalsReviewer"],
+        "user"
+    );
     assert_eq!(
         harness.sent("thread/resume")[0]["params"]["threadId"],
         "thread-1"
