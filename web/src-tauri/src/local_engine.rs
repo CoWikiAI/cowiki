@@ -1532,21 +1532,49 @@ impl LocalEngine {
         if from.is_file() && matches!(file_name_str(&from), "index.md" | "log.md") {
             return Err("index.md and log.md are reserved by OKF".to_string());
         }
-        let to = unique_copy_destination(&from)?;
-        ensure_inside(&space.local_path, &to)?;
-        let copied = copy_tree(&from, &to).and_then(|()| {
-            if to.is_file() {
-                retitle_renamed_page(&from, &to)
-            } else {
-                retitle_copied_folder(&to, file_name_str(&from), file_name_str(&to))
-            }
-        });
-        if let Err(error) = copied {
-            let _ = remove_copied_path(&to);
-            return Err(error);
+        let (to, created) = claim_copy_destination(&space.local_path, &from)?;
+        let retitled = if to.is_file() {
+            retitle_renamed_page(&from, &to)
+        } else {
+            retitle_copied_folder(&to, file_name_str(&from), file_name_str(&to))
+        };
+        if let Err(error) = retitled {
+            return Err(undo_created_copy(
+                &space.local_path,
+                &created,
+                error,
+                || Ok(()),
+            ));
         }
-        okf::refresh_progressive_indexes(&space.local_path)?;
-        self.rebuild_search_index(space_slug)?;
+        // A failed listing refresh restores the previous index files itself.
+        let listings = match okf::refresh_progressive_indexes_reversible(&space.local_path) {
+            Ok(listings) => listings,
+            Err(error) => {
+                return Err(undo_created_copy(
+                    &space.local_path,
+                    &created,
+                    error,
+                    || Ok(()),
+                ));
+            }
+        };
+        // The rebuild is one transaction, so a failure keeps the search index
+        // from before the copy. Only the copy and its listings need undoing.
+        if let Err(error) = self.rebuild_search_index(space_slug) {
+            return Err(undo_created_copy(
+                &space.local_path,
+                &created,
+                error,
+                || {
+                    let failures = listings.restore();
+                    if failures.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(failures.join("; "))
+                    }
+                },
+            ));
+        }
         Ok(bundle_relative(&space.local_path, &to))
     }
 
@@ -3253,7 +3281,7 @@ fn bundle_relative(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
-fn unique_copy_destination(from: &Path) -> Result<PathBuf, String> {
+fn copy_destination_name(from: &Path, n: u32) -> Result<PathBuf, String> {
     let parent = from
         .parent()
         .ok_or_else(|| "cannot copy this item".to_string())?;
@@ -3271,48 +3299,264 @@ fn unique_copy_destination(from: &Path) -> Result<PathBuf, String> {
             _ => (file_name.to_string(), String::new()),
         }
     };
+    let name = if n == 1 {
+        format!("{stem} copy{extension}")
+    } else {
+        format!("{stem} copy {n}{extension}")
+    };
+    Ok(parent.join(name))
+}
+
+enum CopyClaimError {
+    Occupied,
+    Failed(String),
+}
+
+/// A new item a copy created exclusively. A page keeps its open handle so the
+/// contents go into the file this copy created.
+enum NewCopyItem {
+    Folder,
+    Page(std::fs::File),
+}
+
+/// Every path the copy operation successfully created. Keeping this ledger
+/// makes rollback safe when another process adds an item inside our folder.
+/// Only paths in the ledger are candidates for cleanup.
+struct CreatedCopyPath {
+    path: PathBuf,
+    directory: bool,
+}
+
+/// Pick the next copy name and occupy it exclusively. A name that becomes
+/// taken after it is chosen is left untouched and the next name is tried.
+/// A copy that fails after claiming its name is removed before returning.
+fn claim_copy_destination(
+    root: &Path,
+    from: &Path,
+) -> Result<(PathBuf, Vec<CreatedCopyPath>), String> {
+    let metadata = copy_source_metadata(root, from)?;
     for n in 1..=1000 {
-        let name = if n == 1 {
-            format!("{stem} copy{extension}")
-        } else {
-            format!("{stem} copy {n}{extension}")
+        let candidate = copy_destination_name(from, n)?;
+        ensure_inside(root, &candidate)?;
+        after_copy_name_chosen(&candidate);
+        let claimed = match create_new_copy_item(root, &metadata, &candidate) {
+            Ok(claimed) => claimed,
+            Err(CopyClaimError::Occupied) => continue,
+            Err(CopyClaimError::Failed(error)) => return Err(error),
         };
-        let candidate = parent.join(name);
-        if !candidate.exists() {
-            return Ok(candidate);
-        }
+        let mut created = vec![CreatedCopyPath {
+            path: candidate.clone(),
+            directory: metadata.is_dir(),
+        }];
+        return match fill_copy_item(root, from, &candidate, claimed, &mut created) {
+            Ok(()) => Ok((candidate, created)),
+            Err(error) => Err(undo_created_copy(root, &created, error, || Ok(()))),
+        };
     }
     Err("cannot find an unused copy name".to_string())
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-    let metadata = std::fs::symlink_metadata(from).map_err(|error| error.to_string())?;
+fn copy_source_metadata(root: &Path, from: &Path) -> Result<std::fs::Metadata, String> {
+    let metadata = std::fs::symlink_metadata(from)
+        .map_err(|error| format!("cannot read {}: {error}", bundle_relative(root, from)))?;
     if metadata.file_type().is_symlink() {
-        return Err("symbolic links are not allowed inside a Space".to_string());
+        return Err(format!(
+            "symbolic links are not allowed inside a Space: {}",
+            bundle_relative(root, from)
+        ));
     }
-    if metadata.is_dir() {
-        std::fs::create_dir(to).map_err(|error| format!("cannot create copy: {error}"))?;
-        for entry in std::fs::read_dir(from).map_err(|error| error.to_string())? {
-            let entry = entry.map_err(|error| error.to_string())?;
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
-        }
-        Ok(())
-    } else if metadata.is_file() {
-        std::fs::copy(from, to).map_err(|error| format!("cannot copy file: {error}"))?;
-        Ok(())
+    if !metadata.is_dir() && !metadata.is_file() {
+        return Err(format!("cannot copy {}", bundle_relative(root, from)));
+    }
+    Ok(metadata)
+}
+
+/// Create `to` only if nothing exists there yet; `Occupied` means nothing was
+/// created.
+fn create_new_copy_item(
+    root: &Path,
+    metadata: &std::fs::Metadata,
+    to: &Path,
+) -> Result<NewCopyItem, CopyClaimError> {
+    let created = if metadata.is_dir() {
+        std::fs::create_dir(to).map(|()| NewCopyItem::Folder)
     } else {
-        Err("cannot copy this item".to_string())
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(to)
+            .map(NewCopyItem::Page)
+    };
+    created.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            CopyClaimError::Occupied
+        } else {
+            CopyClaimError::Failed(format!(
+                "cannot create {}: {error}",
+                bundle_relative(root, to)
+            ))
+        }
+    })
+}
+
+fn fill_copy_item(
+    root: &Path,
+    from: &Path,
+    to: &Path,
+    item: NewCopyItem,
+    created: &mut Vec<CreatedCopyPath>,
+) -> Result<(), String> {
+    match item {
+        NewCopyItem::Folder => copy_folder_contents(root, from, to, created),
+        NewCopyItem::Page(destination) => copy_page_contents(root, from, destination),
     }
 }
 
-fn remove_copied_path(path: &Path) -> Result<(), String> {
-    if path.is_dir() {
-        std::fs::remove_dir_all(path).map_err(|error| error.to_string())
-    } else if path.exists() {
-        std::fs::remove_file(path).map_err(|error| error.to_string())
-    } else {
-        Ok(())
+/// Copy a folder's entries into a folder this copy just created. Every path
+/// created here is added to the rollback ledger before it is filled.
+fn copy_folder_contents(
+    root: &Path,
+    from: &Path,
+    to: &Path,
+    created: &mut Vec<CreatedCopyPath>,
+) -> Result<(), String> {
+    let unreadable =
+        |error: std::io::Error| format!("cannot read {}: {error}", bundle_relative(root, from));
+    for entry in std::fs::read_dir(from).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        let (child_from, child_to) = (entry.path(), to.join(entry.file_name()));
+        let metadata = copy_source_metadata(root, &child_from)?;
+        before_copy_entry_created(&child_to);
+        let created_item = match create_new_copy_item(root, &metadata, &child_to) {
+            Ok(created) => created,
+            Err(CopyClaimError::Occupied) => {
+                return Err(format!(
+                    "cannot create copy: {} appeared during copy",
+                    bundle_relative(root, &child_to)
+                ));
+            }
+            Err(CopyClaimError::Failed(error)) => return Err(error),
+        };
+        created.push(CreatedCopyPath {
+            path: child_to.clone(),
+            directory: metadata.is_dir(),
+        });
+        fill_copy_item(root, &child_from, &child_to, created_item, created)?;
     }
+    Ok(())
+}
+
+fn copy_page_contents(
+    root: &Path,
+    from: &Path,
+    mut destination: std::fs::File,
+) -> Result<(), String> {
+    (|| {
+        let mut source = std::fs::File::open(from)?;
+        fail_after_copy_file_created()?;
+        std::io::copy(&mut source, &mut destination)?;
+        destination.sync_all()
+    })()
+    .map_err(|error| format!("cannot copy {}: {error}", bundle_relative(root, from)))
+}
+
+fn undo_created_copy(
+    root: &Path,
+    created: &[CreatedCopyPath],
+    mut error: String,
+    restore_indexes: impl FnOnce() -> Result<(), String>,
+) -> String {
+    if let Err(cause) = remove_created_copy_paths(root, created) {
+        error.push_str(&format!("; could not fully remove created copy: {cause}"));
+    }
+    if let Err(cause) = restore_indexes() {
+        error.push_str(&format!("; {cause}"));
+    }
+    error
+}
+
+fn remove_created_copy_paths(root: &Path, created: &[CreatedCopyPath]) -> Result<(), String> {
+    fail_removing_copy()?;
+    let mut failures = Vec::new();
+    for item in created.iter().rev() {
+        let result = if item.directory {
+            // Never recurse here. A non-empty directory may contain an item
+            // another process created after this copy claimed its parent.
+            std::fs::remove_dir(&item.path)
+        } else {
+            std::fs::remove_file(&item.path)
+        };
+        if let Err(error) = result {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                failures.push(format!("{}: {error}", bundle_relative(root, &item.path)));
+            }
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
+/// A one-shot test hook that can occupy a copy path before it is created.
+#[cfg(test)]
+type CopyHook = std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>>;
+
+#[cfg(test)]
+std::thread_local! {
+    static AFTER_COPY_NAME_CHOSEN: CopyHook =
+        std::cell::RefCell::new(None);
+}
+
+fn after_copy_name_chosen(path: &Path) {
+    #[cfg(test)]
+    AFTER_COPY_NAME_CHOSEN.with(|hook| {
+        if let Some(occupy) = hook.borrow_mut().take() {
+            occupy(path);
+        }
+    });
+    #[cfg(not(test))]
+    let _ = path;
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static BEFORE_COPY_ENTRY_CREATED: CopyHook =
+        std::cell::RefCell::new(None);
+    static FAIL_REMOVING_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn before_copy_entry_created(path: &Path) {
+    #[cfg(test)]
+    BEFORE_COPY_ENTRY_CREATED.with(|hook| {
+        if let Some(occupy) = hook.borrow_mut().take() {
+            occupy(path);
+        }
+    });
+    #[cfg(not(test))]
+    let _ = path;
+}
+
+fn fail_removing_copy() -> Result<(), String> {
+    #[cfg(test)]
+    if FAIL_REMOVING_COPY.replace(false) {
+        return Err("removal interrupted".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_AFTER_COPY_FILE_CREATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn fail_after_copy_file_created() -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_AFTER_COPY_FILE_CREATED.replace(false) {
+        return Err(std::io::Error::other("copy interrupted"));
+    }
+    Ok(())
 }
 
 fn retitle_copied_folder(folder: &Path, old_name: &str, new_name: &str) -> Result<(), String> {
@@ -5320,6 +5564,190 @@ mod tests {
         assert!(copied_index.starts_with("# Projects copy\n"));
         assert!(engine.duplicate_path(&space.slug, "../outside").is_err());
         assert!(engine.duplicate_path(&space.slug, "index.md").is_err());
+    }
+
+    #[test]
+    fn occupying_a_chosen_copy_name_leaves_the_other_item_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+        engine.create_folder(&space.slug, "Projects", None).unwrap();
+        std::fs::write(
+            folder.join("Projects/brief.md"),
+            "---\ntitle: brief\ntype: Note\n---\n\n# Brief\n",
+        )
+        .unwrap();
+
+        super::AFTER_COPY_NAME_CHOSEN.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|path| {
+                std::fs::write(path, "foreign page\n").unwrap();
+            }));
+        });
+        let page_copy = engine
+            .duplicate_path(&space.slug, "Projects/brief.md")
+            .unwrap();
+        assert_eq!(page_copy, "Projects/brief copy 2.md");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("Projects/brief copy.md")).unwrap(),
+            "foreign page\n"
+        );
+        assert!(folder.join("Projects/brief copy 2.md").is_file());
+
+        super::AFTER_COPY_NAME_CHOSEN.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|path| {
+                std::fs::create_dir(path).unwrap();
+                std::fs::write(path.join("keep.txt"), "foreign folder\n").unwrap();
+            }));
+        });
+        let folder_copy = engine.duplicate_path(&space.slug, "Projects").unwrap();
+        assert_eq!(folder_copy, "Projects copy 2");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("Projects copy/keep.txt")).unwrap(),
+            "foreign folder\n"
+        );
+        assert!(folder.join("Projects copy 2/brief.md").is_file());
+    }
+
+    #[test]
+    fn a_copy_that_fails_after_creating_the_file_removes_the_partial_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Welcome.md"), "# Welcome\n").unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+
+        super::FAIL_AFTER_COPY_FILE_CREATED.set(true);
+        let error = engine
+            .duplicate_path(&space.slug, "Welcome.md")
+            .unwrap_err();
+        assert_eq!(error, "cannot copy Welcome.md: copy interrupted");
+        assert!(!folder.join("Welcome copy.md").exists());
+
+        let copied = engine.duplicate_path(&space.slug, "Welcome.md").unwrap();
+        assert_eq!(copied, "Welcome copy.md");
+    }
+
+    #[test]
+    fn a_folder_copy_that_meets_an_item_created_during_the_copy_preserves_that_item() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+        engine.create_folder(&space.slug, "Projects", None).unwrap();
+        std::fs::write(folder.join("Projects/brief.md"), "# Brief\n").unwrap();
+        super::BEFORE_COPY_ENTRY_CREATED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|path| {
+                std::fs::write(path, "foreign page\n").unwrap();
+            }));
+        });
+        let error = engine.duplicate_path(&space.slug, "Projects").unwrap_err();
+        let child = std::fs::read_dir(folder.join("Projects"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .file_name();
+        assert!(error.starts_with(&format!(
+            "cannot create copy: Projects copy/{} appeared during copy",
+            child.to_string_lossy()
+        )));
+        assert!(error.contains("could not fully remove created copy"));
+        assert_eq!(
+            std::fs::read_to_string(folder.join("Projects copy").join(&child)).unwrap(),
+            "foreign page\n"
+        );
+        assert!(folder.join("Projects copy").is_dir());
+        assert_eq!(
+            std::fs::read_to_string(folder.join("Projects/brief.md")).unwrap(),
+            "# Brief\n"
+        );
+    }
+
+    #[test]
+    fn a_copy_whose_cleanup_fails_reports_the_leftover_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Welcome.md"), "# Welcome\n").unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+
+        super::FAIL_AFTER_COPY_FILE_CREATED.set(true);
+        super::FAIL_REMOVING_COPY.set(true);
+        let error = engine
+            .duplicate_path(&space.slug, "Welcome.md")
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "cannot copy Welcome.md: copy interrupted; \
+             could not fully remove created copy: removal interrupted"
+        );
+        assert!(folder.join("Welcome copy.md").is_file());
+    }
+
+    #[test]
+    fn a_copy_that_fails_while_refreshing_listings_removes_the_copy_and_restores_indexes() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Welcome.md"), "# Welcome\n").unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+        let before = space_contents(&folder);
+
+        std::fs::create_dir_all(folder.join("Broken/index.md")).unwrap();
+        let error = engine
+            .duplicate_path(&space.slug, "Welcome.md")
+            .unwrap_err();
+        assert!(error.contains("not a regular index file"), "{error}");
+        assert!(!folder.join("Welcome copy.md").exists());
+        std::fs::remove_dir_all(folder.join("Broken")).unwrap();
+        assert_eq!(space_contents(&folder), before);
+
+        let copied = engine.duplicate_path(&space.slug, "Welcome.md").unwrap();
+        assert_eq!(copied, "Welcome copy.md");
+    }
+
+    #[test]
+    fn a_copy_that_fails_while_indexing_removes_the_copy_and_restores_indexes() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = LocalEngine::open(&temp.path().join("metadata")).unwrap();
+        let folder = temp.path().join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Welcome.md"), "# Welcome\n").unwrap();
+        let space = engine.add_space("Notes", "notes", &folder).unwrap();
+        let before = space_contents(&folder);
+
+        engine
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_copy BEFORE DELETE ON indexed_pages
+                 BEGIN SELECT RAISE(ABORT, 'index unavailable'); END;",
+            )
+            .unwrap();
+
+        let error = engine
+            .duplicate_path(&space.slug, "Welcome.md")
+            .unwrap_err();
+        // Undoing the copy must not rebuild the index again and fail twice.
+        assert_eq!(error.matches("index unavailable").count(), 1, "{error}");
+        assert!(!folder.join("Welcome copy.md").exists());
+        assert_eq!(space_contents(&folder), before);
+
+        engine
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_copy;")
+            .unwrap();
+        let copied = engine.duplicate_path(&space.slug, "Welcome.md").unwrap();
+        assert_eq!(copied, "Welcome copy.md");
     }
 
     #[test]

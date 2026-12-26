@@ -92,8 +92,7 @@ async function desktop(page: Page, { extraRootPages = 0 } = {}) {
   return { copies, moves, files };
 }
 
-test('right-clicking a Knowledge row opens the file actions', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+test('right-clicking a Knowledge row opens the file actions', async ({ page }) => {
   const state = await desktop(page);
   await page.goto(origin);
   await expect(page.getByRole('button', { name: 'Page options for Welcome' })).toHaveCount(0);
@@ -103,14 +102,40 @@ test('right-clicking a Knowledge row opens the file actions', async ({ page, con
   await expect(page.getByRole('menuitem', { name: 'Create copy' })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: 'Copy path' })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible();
-  await page.getByRole('menuitem', { name: 'Copy path' }).click();
-  await expect(page.getByText('Copied path.')).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Welcome.md');
+  await page.keyboard.press('Escape');
 
   await page.getByText('Welcome', { exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Create copy' }).click();
   await expect(page.getByText('Welcome copy', { exact: true })).toBeVisible();
   expect(state.copies).toEqual(['Welcome copy.md']);
+});
+
+test('Chromium copies the Knowledge path to the clipboard', async ({ page, context, browserName }) => {
+  test.skip(browserName !== 'chromium', 'real clipboard permissions are Chromium-only');
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await desktop(page);
+  await page.goto(origin);
+  await page.getByText('Welcome', { exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Copy path' }).click();
+  await expect(page.getByText('Copied path.')).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Welcome.md');
+});
+
+test('WebKit records the copied Knowledge path without clipboard-write', async ({ page, browserName }) => {
+  test.skip(browserName !== 'webkit', 'WebKit cannot grant clipboard-write');
+  await page.addInitScript(() => {
+    const writes: string[] = [];
+    Object.assign(window, { __clipboardWrites: writes });
+    navigator.clipboard.writeText = async (value: string) => {
+      writes.push(String(value));
+    };
+  });
+  await desktop(page);
+  await page.goto(origin);
+  await page.getByText('Welcome', { exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Copy path' }).click();
+  await expect(page.getByText('Copied path.')).toBeVisible();
+  expect(await page.evaluate(() => (window as Window & { __clipboardWrites: string[] }).__clipboardWrites)).toEqual(['Welcome.md']);
 });
 
 test('the focused Knowledge row opens the same actions with Shift+F10', async ({ page }) => {
