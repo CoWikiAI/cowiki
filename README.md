@@ -111,10 +111,13 @@ their own Agent Change worktree and private search index. The
 for external Agents. Local work never requires a CoWiki account, API key, or
 backend.
 
-Before launch, the Agent panel checks the selected local CLI using the login
-shell on macOS/Linux or native executable/npm discovery on Windows, and
-delegates authentication to that CLI, so CoWiki never
-reads or stores Agent credentials. Most Agents can start in the Current Draft.
+Before starting a local Agent, review its [permissions](docs/mcp.md#local-agent-permissions).
+The CLI runs under your OS account. A Background Change lets you review and
+discard edits in its worktree. It cannot undo actions outside that worktree.
+
+CoWiki discovers the selected CLI through the login shell on macOS/Linux or
+native executable/npm discovery on Windows. The CLI handles authentication.
+Most Agents can start in the Current Draft.
 DeepSeek Harness runs in an isolated Agent Change for review by default: it talks
 to the built-in `dsh acp` server, defaults to the signed-in DeepSeek Account
 (DeepSeek-V4.1-Flash, with DeepSeek-V4-Pro selectable), and is not a terminal

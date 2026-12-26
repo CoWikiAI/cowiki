@@ -17,6 +17,29 @@ Agent ──stdio──> CoWiki desktop executable ──> local SQLite index
 SQLite accelerates retrieval and can be rebuilt from the files. MCP does not
 own writes, Git history, or review state.
 
+## Local Agent permissions
+
+A local Agent runs as your OS user. The read-only MCP tools below limit what
+the Agent can do **through MCP**. The CLI can also use its own tools, subject
+to its sandbox, approval settings and OS permissions.
+
+- **Live** writes directly to the Current Draft, including files with uncommitted
+  Git changes. Create a checkpoint first if you need a recovery point.
+- **Background** starts from a copy of the Draft. You can review, merge or
+  discard its worktree edits. Discarding a Change cannot reverse a network
+  request or a write elsewhere on the machine.
+
+CoWiki strips inherited `COWIKI_*` variables from CLI checks, terminal sessions
+and native sessions. It passes through the desktop's `COWIKI_HOME` when set so
+MCP can find the correct profile. Provider credentials and other variables
+from the login environment remain available to the CLI. Use an account or
+environment with limited access for tasks you do not fully trust.
+
+Native Codex sessions request user approvals and a workspace-write sandbox
+with network access disabled for sandboxed commands. The standard temporary
+directories remain writable. Interactive terminal sessions follow the CLI's
+own permission settings. Review requests before granting additional access.
+
 ## Which files are visible?
 
 All seven tools read the same working directory as the Agent. Call
